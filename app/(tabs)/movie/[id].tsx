@@ -185,8 +185,11 @@ export default function MovieDetailScreen() {
     const isReadOnly = !!ownerId && ownerId !== userId;
     
     // Only load the full collection for the logged-in user; for read-only views of another user's item,
-    // use a lightweight single-movie query below instead of downloading their entire collection.
-    const { data: collection, refetch } = useCollection(targetUserId, !isReadOnly);
+    // use a lightweight single-movie query below instead of downloading their entire collection,
+    // while still reading the logged-in user's own cached collection to check ownership/wishlist status.
+    const { data: myCollection, refetch: refetchMyCollection } = useCollection(userId, !!userId);
+    const collection = isReadOnly ? undefined : myCollection;
+    const refetch = refetchMyCollection;
     const updateMutation = useUpdateCollectionItem(userId);
     const bulkUpdateCustomLists = useBulkUpdateCustomLists(userId);
     const updateMovieFranchiseMutation = useUpdateMovieFranchise(userId);
@@ -652,6 +655,21 @@ export default function MovieDetailScreen() {
     }, [movieItems]);
 
     const resolvedMovieId = movieId || activeItem?.movie_id || movieItems[0]?.movie_id;
+    const resolvedMovieTmdbId = activeMovie?.tmdb_id ?? tmdbMovie?.id ?? null;
+
+    const myMovieItems = useMemo(() => {
+        if (!userId || !myCollection) return [];
+        return myCollection.filter((item: any) => {
+            if (item.media_type && item.media_type !== 'movie') return false;
+            if (resolvedMovieId && item.movie_id === resolvedMovieId) return true;
+            if (resolvedMovieTmdbId && item.movies?.tmdb_id === resolvedMovieTmdbId) return true;
+            return false;
+        });
+    }, [userId, myCollection, resolvedMovieId, resolvedMovieTmdbId]);
+
+    const userOwnsMovie = myMovieItems.some((i: any) => i.status === 'owned');
+    const userHasOnWishlist = myMovieItems.some((i: any) => i.status === 'wishlist');
+
     const isCollectionLoading = !isReadOnly && !collection && movieItems.length === 0;
     const isInitialLoading = !activeMovie && ((!resolvedMovieId && isCollectionLoading) || (resolvedMovieId && !dbMovieFetched && tmdbLoading));
 
@@ -742,7 +760,7 @@ export default function MovieDetailScreen() {
         }
     };
 
-    const existingMultipacks = useMemo(() => getExistingMultipacks(collection), [collection]);
+    const existingMultipacks = useMemo(() => getExistingMultipacks(myCollection), [myCollection]);
 
     // Play sound when toggling format
     const handleFormatPress = async (fmt: MovieFormat) => {
@@ -757,10 +775,24 @@ export default function MovieDetailScreen() {
         playSound('click');
     };
 
-    const handleConfirmAddFormat = async () => {
-        if (!pendingFormat || !activeMovie) return;
+    const openAddModal = (targetStatus: 'owned' | 'wishlist') => {
+        const defaultFormat = (activeItem?.format as MovieFormat) || 'DVD';
+        setPendingFormat(defaultFormat);
+        setEditionInput('');
+        setModalCustomTitle('');
+        setModalIsMultipack(false);
+        setModalMultipackName('');
+        setModalStatus(targetStatus);
+        setShowEditionModal(true);
+        playSound('click');
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    };
 
-        const isDuplicate = movieItems.some((item: any) => item.format === pendingFormat);
+    const handleConfirmAddFormat = async () => {
+        const targetMovie = displayMovie || activeMovie;
+        if (!pendingFormat || !targetMovie) return;
+
+        const isDuplicate = myMovieItems.some((item: any) => item.format === pendingFormat);
 
         // Validate: Edition or Custom Title required if duplicate
         if (isDuplicate && !editionInput.trim() && !modalCustomTitle.trim() && !(modalIsMultipack && modalMultipackName.trim())) {
@@ -768,16 +800,18 @@ export default function MovieDetailScreen() {
             return;
         }
 
+        const tmdbId = targetMovie.tmdb_id ?? tmdbMovie?.id ?? null;
+
         try {
             // Add the format with edition, custom title, and multipack
             const result = await addMutation.mutateAsync({
                 tmdbItem: {
-                    id: activeMovie.tmdb_id,
-                    title: activeMovie.title,
-                    release_date: activeMovie.release_date ?? '',
-                    poster_path: activeMovie.poster_path,
-                    backdrop_path: activeMovie.backdrop_path,
-                    overview: (activeMovie as any).overview ?? '',
+                    id: tmdbId,
+                    title: targetMovie.title,
+                    release_date: targetMovie.release_date ?? '',
+                    poster_path: targetMovie.poster_path,
+                    backdrop_path: targetMovie.backdrop_path,
+                    overview: (targetMovie as any).overview ?? '',
                     media_type: 'movie',
                 } as any,
                 formats: [pendingFormat as MovieFormat],
@@ -785,6 +819,7 @@ export default function MovieDetailScreen() {
                 edition: editionInput.trim() || null,
                 customTitle: modalCustomTitle.trim() || null,
                 multipack: modalIsMultipack && modalMultipackName.trim() ? modalMultipackName.trim() : null,
+                existingInternalId: !tmdbId ? (targetMovie.id ?? resolvedMovieId ?? null) : null,
             });
 
             // Play sound
@@ -796,8 +831,8 @@ export default function MovieDetailScreen() {
 
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
-            // Switch active format to the one just added
-            if (result?.insertedIds && result.insertedIds.length > 0) {
+            // Switch active format to the one just added when viewing own collection
+            if (!isReadOnly && result?.insertedIds && result.insertedIds.length > 0) {
                 setSelectedItemId(result.insertedIds[0]);
             }
 
@@ -813,12 +848,12 @@ export default function MovieDetailScreen() {
             const msg = e?.message || String(e);
             if (msg.startsWith('WISHLIST_CONFLICT:::')) {
                 const [, conflictId, formatName] = msg.split(':::');
-                const title = activeMovie.title;
+                const title = targetMovie.title;
                 if (Platform.OS === 'web') {
                   if (window.confirm(`${title} (${formatName}) is on your wishlist. Do you want to mark it as acquired?`)) {
-                    const conflictItem = movieItems.find((i: any) => i.id === conflictId);
+                    const conflictItem = myMovieItems.find((i: any) => i.id === conflictId);
                     if (conflictItem) {
-                      setCelebratedItem({ ...conflictItem, movies: activeMovie });
+                      setCelebratedItem({ ...conflictItem, movies: targetMovie });
                       setShowCelebration(true);
                     }
                     updateMutation.mutate({ itemId: conflictId, updates: { status: 'owned', is_grail: false, created_at: new Date().toISOString() } });
@@ -829,9 +864,9 @@ export default function MovieDetailScreen() {
                   Alert.alert('On Wishlist', `${title} (${formatName}) is on your wishlist. Do you want to mark it as acquired?`, [
                     { text: 'Cancel', style: 'cancel' },
                     { text: 'Mark as Acquired', onPress: () => {
-                      const conflictItem = movieItems.find((i: any) => i.id === conflictId);
+                      const conflictItem = myMovieItems.find((i: any) => i.id === conflictId);
                       if (conflictItem) {
-                        setCelebratedItem({ ...conflictItem, movies: activeMovie });
+                        setCelebratedItem({ ...conflictItem, movies: targetMovie });
                         setShowCelebration(true);
                       }
                       updateMutation.mutate({ itemId: conflictId, updates: { status: 'owned', is_grail: false, created_at: new Date().toISOString() } });
@@ -1136,7 +1171,7 @@ export default function MovieDetailScreen() {
                     </View>
                     {/* Actions Bar (Full width style from attachment 2) */}
                     <View className="max-w-7xl mx-auto w-full px-4 md:px-8 flex-row mt-4 gap-2">
-                        {!isReadOnly && (
+                        {!isReadOnly && movieItems.length > 0 && (
                             <>
                                 {activeItem && activeItem.status === 'wishlist' ? (
                                     <Pressable
@@ -1241,6 +1276,49 @@ export default function MovieDetailScreen() {
                                     </Pressable>
                                 )}
                             </>
+                        )}
+
+                        {/* Add to Collection / Add to Wishlist when viewing a movie or another user's item we don't own */}
+                        {userId && ((!isReadOnly && movieItems.length === 0) || (isReadOnly && !userOwnsMovie)) && (
+                            <>
+                                <Pressable
+                                    onPress={() => openAddModal('owned')}
+                                    className="flex-1 flex-row items-center justify-center p-3 rounded-lg border bg-amber-600/15 border-amber-500 active:bg-amber-600/25"
+                                >
+                                    <Ionicons name="add-circle-outline" size={16} color="#f59e0b" />
+                                    <Text className="ml-2 font-mono text-xs font-bold tracking-wider text-amber-500 uppercase">
+                                        ADD TO COLLECTION
+                                    </Text>
+                                </Pressable>
+
+                                {userHasOnWishlist ? (
+                                    <View className="flex-row items-center justify-center px-3 py-3 rounded-lg border bg-indigo-500/10 border-indigo-500/40">
+                                        <Ionicons name="heart" size={15} color="#818cf8" />
+                                        <Text className="ml-1.5 font-mono text-xs font-bold tracking-wider text-indigo-400 uppercase">
+                                            ON WISHLIST
+                                        </Text>
+                                    </View>
+                                ) : (
+                                    <Pressable
+                                        onPress={() => openAddModal('wishlist')}
+                                        className="flex-1 flex-row items-center justify-center p-3 rounded-lg border bg-indigo-600/15 border-indigo-500 active:bg-indigo-600/25"
+                                    >
+                                        <Ionicons name="heart-outline" size={16} color="#818cf8" />
+                                        <Text className="ml-2 font-mono text-xs font-bold tracking-wider text-indigo-400 uppercase">
+                                            ADD TO WISHLIST
+                                        </Text>
+                                    </Pressable>
+                                )}
+                            </>
+                        )}
+
+                        {userId && isReadOnly && userOwnsMovie && (
+                            <View className="flex-1 flex-row items-center justify-center p-3 rounded-lg border bg-emerald-600/10 border-emerald-500/40">
+                                <Ionicons name="checkmark-circle" size={16} color="#10b981" />
+                                <Text className="ml-2 font-mono text-xs font-bold tracking-widest text-emerald-400 uppercase">
+                                    IN YOUR COLLECTION
+                                </Text>
+                            </View>
                         )}
                     </View>
 
@@ -2291,13 +2369,35 @@ export default function MovieDetailScreen() {
                 <View className="flex-1 bg-black/80 items-center justify-center p-4">
                     <View className="bg-neutral-900 rounded-lg p-6 w-full max-w-md border border-neutral-800">
                         <Text className="text-white font-bold text-lg mb-2">
-                            Add {pendingFormat}
+                            {modalStatus === 'wishlist' ? 'Add to Wishlist' : 'Add to Collection'}{pendingFormat ? ` (${pendingFormat === 'BluRay' ? 'Blu-ray' : pendingFormat})` : ''}
                         </Text>
-                        <Text className="text-neutral-400 font-mono text-xs mb-4">
-                            {movieItems.some((i: any) => i.format === pendingFormat)
+                        <Text className="text-neutral-400 font-mono text-xs mb-3">
+                            {myMovieItems.some((i: any) => i.format === pendingFormat)
                                 ? '⚠️ Edition required (duplicate format)'
-                                : 'Edition optional (e.g., Theatrical, Unrated, Box Set)'}
+                                : 'Choose format and optional edition details'}
                         </Text>
+
+                        {/* Format Selection inside Modal */}
+                        <View className="flex-row flex-wrap gap-2 mb-4">
+                            {FORMATS.map((fmt) => {
+                                const isSelected = pendingFormat === fmt;
+                                const activeColor = FORMAT_COLORS[fmt] || 'bg-amber-600';
+                                return (
+                                    <Pressable
+                                        key={fmt}
+                                        onPress={() => {
+                                            playSound('click');
+                                            setPendingFormat(fmt);
+                                        }}
+                                        className={`px-3 py-1.5 rounded-full border ${isSelected ? `${activeColor} border-white` : 'bg-neutral-800 border-neutral-700'}`}
+                                    >
+                                        <Text className={`font-mono text-xs font-bold ${isSelected ? 'text-white' : 'text-neutral-400'}`}>
+                                            {fmt === 'BluRay' ? 'Blu-ray' : fmt}
+                                        </Text>
+                                    </Pressable>
+                                );
+                            })}
+                        </View>
 
                         {/* Owned / Wishlist Selection inside Modal */}
                         <View className="flex-row gap-2 mb-4">
@@ -2340,7 +2440,6 @@ export default function MovieDetailScreen() {
                             onChangeText={setEditionInput}
                             autoCapitalize="words"
                             autoCorrect={false}
-                            autoFocus
                         />
 
                         {/* Multi-pack checkbox inside Add Format Modal */}
@@ -2413,9 +2512,16 @@ export default function MovieDetailScreen() {
                             </Pressable>
                             <Pressable
                                 onPress={handleConfirmAddFormat}
-                                className="flex-1 bg-amber-600 py-3 rounded-lg items-center"
+                                disabled={addMutation.isPending || !pendingFormat}
+                                className={`flex-1 py-3 rounded-lg items-center flex-row justify-center ${modalStatus === 'wishlist' ? 'bg-indigo-600' : 'bg-amber-600'} ${addMutation.isPending || !pendingFormat ? 'opacity-60' : ''}`}
                             >
-                                <Text className="text-white font-mono text-sm font-bold">ADD</Text>
+                                {addMutation.isPending ? (
+                                    <ActivityIndicator size="small" color="#fff" />
+                                ) : (
+                                    <Text className="text-white font-mono text-xs font-bold uppercase">
+                                        {modalStatus === 'wishlist' ? 'ADD TO WISHLIST' : 'ADD TO COLLECTION'}
+                                    </Text>
+                                )}
                             </Pressable>
                         </View>
                     </View>

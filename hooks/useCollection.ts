@@ -289,6 +289,7 @@ export function useAddToCollection(userId: string | undefined) {
       multipack = null,
       customPosterUrl = null,
       customBackdropUrl = null,
+      existingInternalId = null,
     }: {
       tmdbItem: TmdbMediaResult;
       formats: MovieFormat[];
@@ -300,6 +301,7 @@ export function useAddToCollection(userId: string | undefined) {
       multipack?: string | null;
       customPosterUrl?: string | null;
       customBackdropUrl?: string | null;
+      existingInternalId?: number | null;
     }) => {
       if (!userId) {
         console.error('useAddToCollection: No userId provided');
@@ -308,83 +310,86 @@ export function useAddToCollection(userId: string | undefined) {
 
       const mediaType = tmdbItem.media_type;
       let itemData = tmdbItem;
-
-      if (!itemData.genres) {
-        try {
-          if (mediaType === 'movie') {
-            itemData = await getMovieById(tmdbItem.id);
-          } else {
-            itemData = await getTvShowById(tmdbItem.id);
-          }
-        } catch (e) {
-          console.warn('Metadata Fetch Failure:', e);
-        }
-      }
-      let combinedCast = (itemData as any).credits?.cast?.slice(0, 25).map((c: any) => ({
-        id: c.id,
-        name: c.name,
-        character: c.character,
-        profile_path: c.profile_path,
-      })) ?? [];
-
-      if (mediaType === 'movie') {
-        const director = (itemData as any).credits?.crew?.find((c: any) => c.job === 'Director');
-        if (director) {
-          combinedCast.push({
-            id: director.id,
-            name: director.name,
-            character: 'Director',
-            profile_path: director.profile_path,
-          });
-        }
-      }
-
       let internalId: number;
 
-      if (mediaType === 'movie') {
-        const moviePayload: any = {
-          tmdb_id: itemData.id,
-          title: itemData.title,
-          poster_path: itemData.poster_path,
-          backdrop_path: itemData.backdrop_path,
-          release_date: itemData.release_date || null,
-          overview: itemData.overview ?? null,
-          genres: itemData.genres ?? null,
-          movie_cast: combinedCast.length > 0 ? combinedCast : null,
-        };
-
-        const { data: movieRow, error: movieError } = await supabase
-          .from('movies')
-          .upsert(moviePayload, { onConflict: 'tmdb_id' })
-          .select('id')
-          .single();
-
-        if (movieError) {
-          console.error('UPSERT ERROR', movieError);
-          throw movieError;
-        }
-        internalId = (movieRow as any).id;
+      if (existingInternalId && !itemData.id) {
+        internalId = existingInternalId;
       } else {
-        const showPayload: any = {
-          tmdb_id: itemData.id,
-          name: itemData.name,
-          poster_path: itemData.poster_path,
-          backdrop_path: itemData.backdrop_path,
-          first_air_date: itemData.first_air_date || null,
-          overview: itemData.overview ?? null,
-          genres: itemData.genres ?? null,
-          show_cast: combinedCast.length > 0 ? combinedCast : null,
-          number_of_seasons: itemData.number_of_seasons ?? null,
-        };
+        if (!itemData.genres && itemData.id) {
+          try {
+            if (mediaType === 'movie') {
+              itemData = await getMovieById(tmdbItem.id);
+            } else {
+              itemData = await getTvShowById(tmdbItem.id);
+            }
+          } catch (e) {
+            console.warn('Metadata Fetch Failure:', e);
+          }
+        }
+        let combinedCast = (itemData as any).credits?.cast?.slice(0, 25).map((c: any) => ({
+          id: c.id,
+          name: c.name,
+          character: c.character,
+          profile_path: c.profile_path,
+        })) ?? [];
 
-        const { data: showRow, error: showError } = await supabase
-          .from('shows')
-          .upsert(showPayload, { onConflict: 'tmdb_id' })
-          .select('id')
-          .single();
+        if (mediaType === 'movie') {
+          const director = (itemData as any).credits?.crew?.find((c: any) => c.job === 'Director');
+          if (director) {
+            combinedCast.push({
+              id: director.id,
+              name: director.name,
+              character: 'Director',
+              profile_path: director.profile_path,
+            });
+          }
+        }
 
-        if (showError) throw showError;
-        internalId = (showRow as any).id;
+        if (mediaType === 'movie') {
+          const moviePayload: any = {
+            tmdb_id: itemData.id,
+            title: itemData.title,
+            poster_path: itemData.poster_path,
+            backdrop_path: itemData.backdrop_path,
+            release_date: itemData.release_date || null,
+            overview: itemData.overview ?? null,
+            genres: itemData.genres ?? null,
+            movie_cast: combinedCast.length > 0 ? combinedCast : null,
+          };
+
+          const { data: movieRow, error: movieError } = await supabase
+            .from('movies')
+            .upsert(moviePayload, { onConflict: 'tmdb_id' })
+            .select('id')
+            .single();
+
+          if (movieError) {
+            console.error('UPSERT ERROR', movieError);
+            throw movieError;
+          }
+          internalId = (movieRow as any).id;
+        } else {
+          const showPayload: any = {
+            tmdb_id: itemData.id,
+            name: itemData.name,
+            poster_path: itemData.poster_path,
+            backdrop_path: itemData.backdrop_path,
+            first_air_date: itemData.first_air_date || null,
+            overview: itemData.overview ?? null,
+            genres: itemData.genres ?? null,
+            show_cast: combinedCast.length > 0 ? combinedCast : null,
+            number_of_seasons: itemData.number_of_seasons ?? null,
+          };
+
+          const { data: showRow, error: showError } = await supabase
+            .from('shows')
+            .upsert(showPayload, { onConflict: 'tmdb_id' })
+            .select('id')
+            .single();
+
+          if (showError) throw showError;
+          internalId = (showRow as any).id;
+        }
       }
 
       // Check if there are other collection items for this movie/show-season to inherit franchise & franchise_order

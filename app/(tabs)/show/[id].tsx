@@ -175,8 +175,11 @@ export default function ShowDetailScreen() {
     const isReadOnly = !!ownerId && ownerId !== userId;
     
     // Only load the full collection for the logged-in user; for read-only views of another user's show,
-    // use a lightweight single-show query below instead of downloading their entire collection.
-    const { data: collection, refetch } = useCollection(targetUserId, !isReadOnly);
+    // use a lightweight single-show query below instead of downloading their entire collection,
+    // while still reading the logged-in user's own cached collection to check ownership/wishlist status.
+    const { data: myCollection, refetch: refetchMyCollection } = useCollection(userId, !!userId);
+    const collection = isReadOnly ? undefined : myCollection;
+    const refetch = refetchMyCollection;
     const updateMutation = useUpdateCollectionItem(userId);
     const bulkUpdateCustomLists = useBulkUpdateCustomLists(userId);
     const updateShowFranchiseMutation = useUpdateShowFranchise(userId);
@@ -648,6 +651,23 @@ export default function ShowDetailScreen() {
     }
 
     const displayShow = { ...activeShow, ...tmdbShow };
+    const resolvedShowTmdbId = activeShow?.tmdb_id ?? tmdbShow?.id ?? null;
+
+    const myShowItems = (userId && myCollection)
+        ? myCollection.filter((item: any) => {
+            if (item.media_type && item.media_type !== 'tv') return false;
+            if (resolvedShowId && (item.show_id === resolvedShowId || item.shows?.id === resolvedShowId)) return true;
+            if (resolvedShowTmdbId && item.shows?.tmdb_id === resolvedShowTmdbId) return true;
+            return false;
+        })
+        : [];
+
+    const myMatchingShowItems = (isReadOnly && activeItem?.season_number !== null && activeItem?.season_number !== undefined)
+        ? myShowItems.filter((item: any) => item.season_number === activeItem.season_number)
+        : myShowItems;
+
+    const userOwnsShow = myMatchingShowItems.some((i: any) => i.status === 'owned');
+    const userHasShowOnWishlist = myMatchingShowItems.some((i: any) => i.status === 'wishlist');
 
     const franchiseValue = localFranchise !== undefined ? localFranchise : (activeItem?.franchise || '');
     const franchiseOrderValue = localFranchiseOrder !== undefined ? localFranchiseOrder : (activeItem?.franchise_order?.toString() || '');
@@ -732,25 +752,50 @@ export default function ShowDetailScreen() {
         }
     };
 
-    const existingMultipacks = useMemo(() => getExistingMultipacks(collection), [collection]);
+    const existingMultipacks = useMemo(() => getExistingMultipacks(myCollection), [myCollection]);
+
+    const openAddModal = (targetStatus: 'owned' | 'wishlist') => {
+        const defaultFormat = (activeItem?.format as MovieFormat) || 'DVD';
+        const defaultSeason = activeItem?.season_number ?? seasonNumber ?? 1;
+        const isSpec = isSpecialSeason(defaultSeason);
+        setPendingFormat(defaultFormat);
+        setEditionInput('');
+        setModalIsSpecial(isSpec);
+        setSeasonInput(isSpec ? '0' : String(defaultSeason));
+        setModalCustomTitle('');
+        setModalIsMultipack(false);
+        setModalMultipackName('');
+        setModalStatus(targetStatus);
+        setShowEditionModal(true);
+        playSound('click');
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    };
 
     const handleConfirmAddFormat = async () => {
-        if (!pendingFormat || !activeShow) return;
+        const targetShow = displayShow || activeShow;
+        if (!pendingFormat || !targetShow) return;
         const parsedSeason = modalIsSpecial ? 0 : parseInt(seasonInput, 10);
         const resolvedSeason = !isNaN(parsedSeason) ? parsedSeason : 1;
+        const tmdbId = targetShow.tmdb_id ?? tmdbShow?.id ?? null;
         try {
             const result = await addMutation.mutateAsync({
-                tmdbItem: { ...activeShow, media_type: 'tv' },
+                tmdbItem: {
+                    ...targetShow,
+                    id: tmdbId,
+                    name: targetShow.name || (targetShow as any).title,
+                    media_type: 'tv',
+                } as any,
                 formats: [pendingFormat as MovieFormat],
                 status: modalStatus,
                 edition: editionInput.trim() || null,
                 seasonNumber: resolvedSeason,
                 customTitle: modalCustomTitle.trim() || null,
                 multipack: modalIsMultipack && modalMultipackName.trim() ? modalMultipackName.trim() : null,
+                existingInternalId: !tmdbId ? (targetShow.id ?? resolvedShowId ?? null) : null,
             });
             playSound(pendingFormat === 'VHS' ? 'insert' : 'click');
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-            if (result?.insertedIds && result.insertedIds.length > 0) {
+            if (!isReadOnly && result?.insertedIds && result.insertedIds.length > 0) {
                 setSelectedItemId(result.insertedIds[0]);
             }
             setShowEditionModal(false);
@@ -765,12 +810,12 @@ export default function ShowDetailScreen() {
             const msg = e?.message || String(e);
             if (msg.startsWith('WISHLIST_CONFLICT:::')) {
                 const [, conflictId, formatName] = msg.split(':::');
-                const title = activeShow.name;
+                const title = targetShow.name;
                 if (Platform.OS === 'web') {
                   if (window.confirm(`${title} (${formatName}) is on your wishlist. Do you want to mark it as acquired?`)) {
-                    const conflictItem = showItems.find((i: any) => i.id === conflictId);
+                    const conflictItem = myShowItems.find((i: any) => i.id === conflictId);
                     if (conflictItem) {
-                      setCelebratedItem({ ...conflictItem, shows: activeShow });
+                      setCelebratedItem({ ...conflictItem, shows: targetShow });
                       setShowCelebration(true);
                     }
                     updateMutation.mutate({ itemId: conflictId, updates: { status: 'owned', is_grail: false, created_at: new Date().toISOString() } });
@@ -781,9 +826,9 @@ export default function ShowDetailScreen() {
                   Alert.alert('On Wishlist', `${title} (${formatName}) is on your wishlist. Do you want to mark it as acquired?`, [
                     { text: 'Cancel', style: 'cancel' },
                     { text: 'Mark as Acquired', onPress: () => {
-                      const conflictItem = showItems.find((i: any) => i.id === conflictId);
+                      const conflictItem = myShowItems.find((i: any) => i.id === conflictId);
                       if (conflictItem) {
-                        setCelebratedItem({ ...conflictItem, shows: activeShow });
+                        setCelebratedItem({ ...conflictItem, shows: targetShow });
                         setShowCelebration(true);
                       }
                       updateMutation.mutate({ itemId: conflictId, updates: { status: 'owned', is_grail: false, created_at: new Date().toISOString() } });
@@ -1038,7 +1083,7 @@ return (
                     </View>
                     {/* Actions Bar (Full width style from attachment 2) */}
                     <View className="max-w-7xl mx-auto w-full px-4 md:px-8 flex-row mt-4 gap-2">
-                        {!isReadOnly && (
+                        {!isReadOnly && showItems.length > 0 && (
                             <>
                                 {activeItem && activeItem.status === 'wishlist' ? (
                                     <Pressable
@@ -1131,6 +1176,49 @@ return (
                                 
                                 {/* EDIT MANUAL RECORD REMOVED */}
                             </>
+                        )}
+
+                        {/* Add to Collection / Add to Wishlist when viewing a show or another user's item we don't own */}
+                        {userId && ((!isReadOnly && showItems.length === 0) || (isReadOnly && !userOwnsShow)) && (
+                            <>
+                                <Pressable
+                                    onPress={() => openAddModal('owned')}
+                                    className="flex-1 flex-row items-center justify-center p-3 rounded-lg border bg-amber-600/15 border-amber-500 active:bg-amber-600/25"
+                                >
+                                    <Ionicons name="add-circle-outline" size={16} color="#f59e0b" />
+                                    <Text className="ml-2 font-mono text-xs font-bold tracking-wider text-amber-500 uppercase">
+                                        ADD TO COLLECTION
+                                    </Text>
+                                </Pressable>
+
+                                {userHasShowOnWishlist ? (
+                                    <View className="flex-row items-center justify-center px-3 py-3 rounded-lg border bg-indigo-500/10 border-indigo-500/40">
+                                        <Ionicons name="heart" size={15} color="#818cf8" />
+                                        <Text className="ml-1.5 font-mono text-xs font-bold tracking-wider text-indigo-400 uppercase">
+                                            ON WISHLIST
+                                        </Text>
+                                    </View>
+                                ) : (
+                                    <Pressable
+                                        onPress={() => openAddModal('wishlist')}
+                                        className="flex-1 flex-row items-center justify-center p-3 rounded-lg border bg-indigo-600/15 border-indigo-500 active:bg-indigo-600/25"
+                                    >
+                                        <Ionicons name="heart-outline" size={16} color="#818cf8" />
+                                        <Text className="ml-2 font-mono text-xs font-bold tracking-wider text-indigo-400 uppercase">
+                                            ADD TO WISHLIST
+                                        </Text>
+                                    </Pressable>
+                                )}
+                            </>
+                        )}
+
+                        {userId && isReadOnly && userOwnsShow && (
+                            <View className="flex-1 flex-row items-center justify-center p-3 rounded-lg border bg-emerald-600/10 border-emerald-500/40">
+                                <Ionicons name="checkmark-circle" size={16} color="#10b981" />
+                                <Text className="ml-2 font-mono text-xs font-bold tracking-widest text-emerald-400 uppercase">
+                                    IN YOUR COLLECTION
+                                </Text>
+                            </View>
                         )}
                     </View>
 
@@ -2286,11 +2374,33 @@ return (
                 <View className="flex-1 bg-black/80 items-center justify-center p-4">
                     <View className="bg-neutral-900 rounded-lg p-6 w-full max-w-md border border-neutral-800">
                         <Text className="text-white font-bold text-lg mb-2">
-                            Add {pendingFormat} Release
+                            {modalStatus === 'wishlist' ? 'Add to Wishlist' : 'Add to Collection'}{pendingFormat ? ` (${pendingFormat === 'BluRay' ? 'Blu-ray' : pendingFormat})` : ''}
                         </Text>
-                        <Text className="text-neutral-400 font-mono text-xs mb-4">
+                        <Text className="text-neutral-400 font-mono text-xs mb-3">
                             Log a full season or an individual VHS / episode compilation
                         </Text>
+
+                        {/* Format Selection inside Modal */}
+                        <View className="flex-row flex-wrap gap-2 mb-3">
+                            {FORMATS.map((fmt) => {
+                                const isSelected = pendingFormat === fmt;
+                                const activeColor = FORMAT_COLORS[fmt] || 'bg-amber-600';
+                                return (
+                                    <Pressable
+                                        key={fmt}
+                                        onPress={() => {
+                                            playSound('click');
+                                            setPendingFormat(fmt);
+                                        }}
+                                        className={`px-3 py-1.5 rounded-full border ${isSelected ? `${activeColor} border-white` : 'bg-neutral-800 border-neutral-700'}`}
+                                    >
+                                        <Text className={`font-mono text-xs font-bold ${isSelected ? 'text-white' : 'text-neutral-400'}`}>
+                                            {fmt === 'BluRay' ? 'Blu-ray' : fmt}
+                                        </Text>
+                                    </Pressable>
+                                );
+                            })}
+                        </View>
 
                         {/* Owned / Wishlist Selection inside Modal */}
                         <View className="flex-row gap-2 mb-3">
@@ -2442,9 +2552,16 @@ return (
                             </Pressable>
                             <Pressable
                                 onPress={handleConfirmAddFormat}
-                                className="flex-1 bg-amber-600 py-3 rounded-lg items-center"
+                                disabled={addMutation.isPending || !pendingFormat}
+                                className={`flex-1 py-3 rounded-lg items-center flex-row justify-center ${modalStatus === 'wishlist' ? 'bg-indigo-600' : 'bg-amber-600'} ${addMutation.isPending || !pendingFormat ? 'opacity-60' : ''}`}
                             >
-                                <Text className="text-white font-mono text-sm font-bold">ADD</Text>
+                                {addMutation.isPending ? (
+                                    <ActivityIndicator size="small" color="#fff" />
+                                ) : (
+                                    <Text className="text-white font-mono text-xs font-bold uppercase">
+                                        {modalStatus === 'wishlist' ? 'ADD TO WISHLIST' : 'ADD TO COLLECTION'}
+                                    </Text>
+                                )}
                             </Pressable>
                         </View>
                     </View>
