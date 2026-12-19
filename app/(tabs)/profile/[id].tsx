@@ -452,8 +452,9 @@ export default function UserProfileScreen() {
               <MemberCard
                  userId={id}
                  profile={profile}
-                 onEditPress={() => console.log('Edit profile pressed')}
-                 onAvatarPress={() => console.log('Avatar pressed')}
+                 isReadOnly={!isOwnProfile}
+                 onEditPress={isOwnProfile ? () => router.push('/settings' as any) : undefined}
+                 onAvatarPress={isOwnProfile ? () => router.push('/settings' as any) : undefined}
               />
             </View>
 
@@ -575,8 +576,9 @@ export default function UserProfileScreen() {
             <MemberCard
                userId={id}
                profile={profile}
-               onEditPress={() => console.log('Edit profile pressed')}
-               onAvatarPress={() => console.log('Avatar pressed')}
+               isReadOnly={!isOwnProfile}
+               onEditPress={isOwnProfile ? () => router.push('/settings' as any) : undefined}
+               onAvatarPress={isOwnProfile ? () => router.push('/settings' as any) : undefined}
             />
             <Text className="text-amber-500 font-bold text-2xl font-mono mt-6">
               {profile.username || 'Anonymous User'}

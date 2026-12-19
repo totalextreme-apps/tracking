@@ -217,6 +217,7 @@ export default function SettingsScreen() {
   const [editUsername, setEditUsername] = useState('');
   const [editBio, setEditBio] = useState('');
   const [editLetterboxdUsername, setEditLetterboxdUsername] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
   const [showSignOutConfirm, setShowSignOutConfirm] = useState(false);
 
   // Account Upgrade State
@@ -357,26 +358,150 @@ export default function SettingsScreen() {
   };
 
   const startEditing = () => {
+    setEditError(null);
     setEditUsername(profile?.username || '');
     setEditBio(profile?.bio || '');
     setEditLetterboxdUsername(profile?.letterboxd_username || '');
     setIsEditing(true);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    if (Platform.OS !== 'web') {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    }
+  };
+
+  const cancelEditing = () => {
+    setEditError(null);
+    setIsEditing(false);
   };
 
   const saveProfile = async () => {
+    setEditError(null);
+    const trimmedUsername = editUsername.trim();
+    const trimmedBio = editBio.trim();
+    const trimmedLetterboxd = editLetterboxdUsername.trim().replace(/^@/, '');
+
+    if (!trimmedUsername) {
+      setEditError('Please enter a username.');
+      return;
+    }
+
     try {
-      await updateProfile({ 
-        username: editUsername, 
-        bio: editBio,
-        letterboxd_username: editLetterboxdUsername
+      await updateProfile({
+        username: trimmedUsername,
+        bio: trimmedBio,
+        letterboxd_username: trimmedLetterboxd || null,
       } as any);
       setIsEditing(false);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    } catch (e) {
-      Alert.alert('Update Failed', (e as Error).message);
+      if (Platform.OS !== 'web') {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      }
+    } catch (e: any) {
+      const message =
+        e?.code === '23505'
+          ? 'That username is already taken. Please try another.'
+          : e?.message || 'Failed to update profile.';
+      setEditError(message);
+      if (Platform.OS !== 'web') {
+        Alert.alert('Update Failed', message);
+      }
     }
   };
+
+  const renderEditProfileForm = (extraClassName = '') => (
+    <View className={`bg-neutral-900 p-5 rounded-xl border border-amber-500/40 w-full ${extraClassName}`}>
+      <Text className="text-amber-500 font-mono text-xs font-bold tracking-widest uppercase mb-4">
+        EDIT PROFILE
+      </Text>
+
+      <View className="gap-4">
+        <View>
+          <Text className="text-neutral-400 font-mono text-[10px] font-bold uppercase tracking-wider mb-1.5">
+            Username
+          </Text>
+          <TextInput
+            nativeID="edit-username-input"
+            value={editUsername}
+            onChangeText={(text) => {
+              setEditUsername(text);
+              if (editError) setEditError(null);
+            }}
+            className="bg-neutral-950 text-white p-3 rounded-lg text-sm font-mono border border-neutral-800"
+            placeholder="Enter username"
+            placeholderTextColor="#525252"
+            autoCapitalize="none"
+            autoCorrect={false}
+            maxLength={32}
+          />
+        </View>
+
+        <View>
+          <Text className="text-neutral-400 font-mono text-[10px] font-bold uppercase tracking-wider mb-1.5">
+            Bio
+          </Text>
+          <TextInput
+            nativeID="edit-bio-input"
+            value={editBio}
+            onChangeText={setEditBio}
+            className="bg-neutral-950 text-white p-3 rounded-lg text-sm font-mono border border-neutral-800"
+            placeholder="Tell other collectors about your shelf..."
+            placeholderTextColor="#525252"
+            multiline
+            numberOfLines={3}
+            textAlignVertical="top"
+            style={{ minHeight: 80 }}
+            maxLength={240}
+          />
+        </View>
+
+        <View>
+          <Text className="text-neutral-400 font-mono text-[10px] font-bold uppercase tracking-wider mb-1.5">
+            Letterboxd Username (Optional)
+          </Text>
+          <TextInput
+            nativeID="edit-letterboxd-input"
+            value={editLetterboxdUsername}
+            onChangeText={setEditLetterboxdUsername}
+            className="bg-neutral-950 text-white p-3 rounded-lg text-sm font-mono border border-neutral-800"
+            placeholder="username (without @)"
+            placeholderTextColor="#525252"
+            autoCapitalize="none"
+            autoCorrect={false}
+            maxLength={64}
+          />
+        </View>
+
+        {editError && (
+          <View className="bg-red-950/50 border border-red-800/60 p-3 rounded-lg">
+            <Text className="text-red-400 font-mono text-xs">{editError}</Text>
+          </View>
+        )}
+
+        <View className="flex-row gap-3 mt-1">
+          <Pressable
+            onPress={cancelEditing}
+            disabled={isUpdating}
+            className="flex-1 bg-neutral-800 border border-neutral-700 py-3 rounded-lg items-center active:bg-neutral-700"
+          >
+            <Text className="text-neutral-300 font-mono font-bold text-xs uppercase tracking-wider">
+              Cancel
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={saveProfile}
+            disabled={isUpdating}
+            className="flex-1 bg-amber-500 py-3 rounded-lg items-center active:bg-amber-600"
+          >
+            {isUpdating ? (
+              <ActivityIndicator size="small" color="#000" />
+            ) : (
+              <Text className="text-black font-mono font-bold text-xs uppercase tracking-wider">
+                Save Changes
+              </Text>
+            )}
+          </Pressable>
+        </View>
+      </View>
+    </View>
+  );
 
   if (isProfileLoading || isCollectionLoading) {
     return (
@@ -508,8 +633,9 @@ export default function SettingsScreen() {
               )}
             </View>
 
-            {/* RIGHT COLUMN: Valuation Stats Card */}
+            {/* RIGHT COLUMN: Edit Profile Form or Valuation Stats Card */}
             <View className="flex-1">
+              {isEditing && renderEditProfileForm()}
               {!isEditing && valuationStats.totalOwned > 0 && (
                 <View className="bg-neutral-900 p-5 rounded-xl border border-neutral-800">
                   <View className="flex-row items-center justify-between mb-3">
@@ -664,6 +790,8 @@ export default function SettingsScreen() {
               onEditPress={startEditing}
               onAvatarPress={pickImage}
             />
+
+            {isEditing && renderEditProfileForm('mt-6')}
 
             {!isEditing && (
               <View className="mt-6 px-2 w-full items-center">
