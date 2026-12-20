@@ -19,6 +19,9 @@ import { getCustomLists, getGenres, getStackMeta, getStacks, getItemCustomTitle,
 
 import { CommunityHeaderNav } from '@/components/CommunityHeaderNav';
 import { DesktopContainer } from '@/components/DesktopContainer';
+import { CreateListingModal } from '@/components/CreateListingModal';
+import { useDeleteMarketplaceListing, useMarketplaceListings, useUpdateMarketplaceListing } from '@/hooks/useMarketplace';
+import { formatListingPrice, getListingPrimaryImage, PLATFORM_META, type MarketplaceListing } from '@/lib/marketplace';
 import { usePersistedState } from '@/hooks/usePersistedState';
 import Slider from '@react-native-community/slider';
 
@@ -95,6 +98,8 @@ export default function UserProfileScreen() {
   const [displayLimit, setDisplayLimit] = useState(50);
   const [reorderType, setReorderType] = useState<'display' | 'grail'>('display');
   const [shareModalVisible, setShareModalVisible] = useState(false);
+  const [createBinListingVisible, setCreateBinListingVisible] = useState(false);
+  const [editingBinListing, setEditingBinListing] = useState<MarketplaceListing | null>(null);
   const [shareTitle, setShareTitle] = useState('');
   const [shareLinkMessage, setShareLinkMessage] = useState('');
   const [shareTextMessage, setShareTextMessage] = useState('');
@@ -357,7 +362,44 @@ export default function UserProfileScreen() {
 
   const stackedCommon = useMemo(() => stackItems(filterAndSortItems(commonItems), false), [commonItems, searchQuery, sortBy, sortOrder, formatFilter, genreFilter, mediaTypeFilter]);
 
-  const binItems = filterAndSortItems(collection?.filter((item: any) => item.for_sale || item.for_trade) || []);
+  const { data: binListings = [] } = useMarketplaceListings({
+    userId: id,
+    includeSold: isOwnProfile,
+    enabled: activeTab === 'bin',
+  });
+  const updateBinListing = useUpdateMarketplaceListing(currentUserId);
+  const deleteBinListing = useDeleteMarketplaceListing(currentUserId);
+
+  const handleToggleBinSold = async (item: MarketplaceListing) => {
+    const nextStatus = item.status === 'sold' ? 'active' : 'sold';
+    try {
+      await updateBinListing.mutateAsync({ id: item.id, status: nextStatus });
+    } catch (e: any) {
+      const msg = e?.message || 'Failed to update listing.';
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Error', msg);
+    }
+  };
+
+  const handleDeleteBinListing = (item: MarketplaceListing) => {
+    const runDelete = async () => {
+      try {
+        await deleteBinListing.mutateAsync({ id: item.id, image_urls: item.image_urls });
+      } catch (e: any) {
+        const msg = e?.message || 'Failed to delete listing.';
+        if (Platform.OS === 'web') window.alert(msg);
+        else Alert.alert('Error', msg);
+      }
+    };
+    if (Platform.OS === 'web') {
+      if (window.confirm(`Delete "${item.title}" from your bin?`)) runDelete();
+      return;
+    }
+    Alert.alert('Delete Listing?', `Remove "${item.title}" from your bin?`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: runDelete },
+    ]);
+  };
 
   const toggleFollowMutation = useToggleFollow(currentUserId);
   const toggleTopFiveMutation = useToggleTopFive(currentUserId);
@@ -724,7 +766,7 @@ export default function UserProfileScreen() {
         </View>
 
         <DesktopContainer style={{ maxWidth: 1400, width: '100%', alignSelf: 'center', paddingHorizontal: 16 }}>
-          {activeTab !== 'analytics' && activeTab !== 'guestbook' && activeTab !== 'stacks' && (
+          {activeTab !== 'analytics' && activeTab !== 'guestbook' && activeTab !== 'stacks' && activeTab !== 'bin' && (
             <>
               <View className="mb-4">
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
@@ -1190,38 +1232,67 @@ export default function UserProfileScreen() {
 
               {activeTab === 'bin' && (
                 <View>
-                  <View className="flex-row items-center justify-center mb-4 relative">
-                    <Text className="text-white font-mono text-xs uppercase tracking-widest">THE BIN / {binItems.length}</Text>
-                    <Pressable 
-                      onPress={() => {
-                        const itemsText = binItems.map((i: any, idx: number) => `${idx + 1}. ${i.movies?.title || i.shows?.name}`).join('\n');
-                        const shareUrl = `https://mediatracking.app/profile/${id}?tab=bin`;
-                        setShareTitle("Share Shop/Bin");
-                        setShareLinkMessage(`Check out what ${profile.username} is selling/trading on Tracking!\n\n${shareUrl}`);
-                        setShareTextMessage(`Check out what ${profile.username} is selling/trading:\n\n${itemsText}\n\nBrowse shop: ${shareUrl}`);
-                        setShareModalVisible(true);
-                      }}
-                      className="absolute right-0 p-2"
-                    >
-                      <Ionicons name="share-outline" size={16} color="#f59e0b" />
-                    </Pressable>
+                  <View className="flex-row items-center justify-between mb-4">
+                    <Text className="text-white font-mono text-xs uppercase tracking-widest">THE BIN / {binListings.length}</Text>
+                    <View className="flex-row items-center gap-2">
+                      {isOwnProfile && (
+                        <Pressable
+                          onPress={() => {
+                            playSound('click');
+                            setEditingBinListing(null);
+                            setCreateBinListingVisible(true);
+                          }}
+                          className="bg-amber-500 px-3 py-1.5 rounded-lg flex-row items-center gap-1"
+                        >
+                          <Ionicons name="add-circle" size={13} color="#000" />
+                          <Text className="text-black font-mono text-[9px] font-bold">POST LISTING</Text>
+                        </Pressable>
+                      )}
+                      <Pressable 
+                        onPress={() => {
+                          const itemsText = binListings.map((i, idx) => `${idx + 1}. ${i.title} (${i.format})`).join('\n');
+                          const shareUrl = `https://mediatracking.app/profile/${id}?tab=bin`;
+                          setShareTitle("Share Shop/Bin");
+                          setShareLinkMessage(`Check out what ${profile.username} is selling/trading on Tracking!\n\n${shareUrl}`);
+                          setShareTextMessage(`Check out what ${profile.username} is selling/trading:\n\n${itemsText}\n\nBrowse shop: ${shareUrl}`);
+                          setShareModalVisible(true);
+                        }}
+                        className="p-2"
+                      >
+                        <Ionicons name="share-outline" size={16} color="#f59e0b" />
+                      </Pressable>
+                    </View>
                   </View>
-                  {binItems.length > 0 ? (
+                  {binListings.length > 0 ? (
                     <View className="flex-row flex-wrap justify-between">
-                      {binItems.map((item: any) => {
-                        const posterUrl = getPosterUrl(item.movies?.poster_path || item.shows?.poster_path);
+                      {binListings.map((item) => {
+                        const imgUrl = getListingPrimaryImage(item, 'w300');
+                        const platInfo = item.platform ? PLATFORM_META[item.platform] : null;
                         return (
                           <Pressable 
                             key={item.id} 
-                            onPress={() => router.push({ pathname: item.movies ? `/movie/${item.movie_id}` as any : `/show/${item.show_id}` as any, params: { ownerId: id, from: from || undefined } })}
+                            onPress={() => {
+                              playSound('click');
+                              if (item.external_url) {
+                                Linking.openURL(item.external_url);
+                              } else if (!isOwnProfile) {
+                                router.push(`/profile/chat/${item.user_id}` as any);
+                              }
+                            }}
                             className="w-[48%] mb-4 bg-neutral-900 rounded-xl overflow-hidden border border-neutral-800"
                           >
-                            <View className="relative">
-                              <Image source={{ uri: posterUrl as string }} className="w-full aspect-[2/3]" />
-                              <View className="absolute top-2 left-2 flex-row gap-1">
-                                {item.for_sale && (
-                                  <View className="bg-emerald-500 px-2 py-0.5 rounded shadow-sm">
-                                    <Text className="text-black font-mono text-[8px] font-bold">SALE</Text>
+                            <View className="relative bg-neutral-950">
+                              {imgUrl ? (
+                                <Image source={{ uri: imgUrl }} className="w-full aspect-[3/4]" contentFit="cover" />
+                              ) : (
+                                <View className="w-full aspect-[3/4] items-center justify-center">
+                                  <Ionicons name="videocam-outline" size={28} color="#404040" />
+                                </View>
+                              )}
+                              <View className="absolute top-2 left-2 flex-row gap-1 flex-wrap">
+                                {platInfo && (
+                                  <View style={{ backgroundColor: 'rgba(0,0,0,0.85)', borderColor: platInfo.border, borderWidth: 1 }} className="px-2 py-0.5 rounded">
+                                    <Text style={{ color: platInfo.color }} className="font-mono text-[8px] font-bold">{platInfo.shortLabel}</Text>
                                   </View>
                                 )}
                                 {item.for_trade && (
@@ -1230,15 +1301,63 @@ export default function UserProfileScreen() {
                                   </View>
                                 )}
                               </View>
-                              {item.for_sale && item.price && (
-                                <View className="absolute bottom-2 right-2 bg-black/80 px-2 py-1 rounded border border-emerald-500/30">
-                                  <Text className="text-emerald-400 font-mono text-[10px] font-bold">${item.price}</Text>
+                              {item.for_sale && item.price !== null && (
+                                <View className="absolute bottom-2 right-2 bg-black/85 px-2 py-1 rounded border border-emerald-500/30">
+                                  <Text className="text-emerald-400 font-mono text-[10px] font-bold">{formatListingPrice(item.price)}</Text>
+                                </View>
+                              )}
+                              {item.status === 'sold' && (
+                                <View className="absolute inset-0 bg-black/60 items-center justify-center">
+                                  <View className="border-2 border-red-500 bg-black/80 px-2.5 py-1 rounded">
+                                    <Text className="text-red-500 font-mono text-xs font-bold tracking-widest">SOLD</Text>
+                                  </View>
                                 </View>
                               )}
                             </View>
-                            <View className="p-2">
-                              <Text className="text-white font-mono text-[10px] font-bold" numberOfLines={1}>{item.movies?.title || item.shows?.name}</Text>
-                              <Text className="text-neutral-500 font-mono text-[8px] uppercase">{item.format}</Text>
+                            <View className="p-2.5">
+                              <Text className="text-white font-mono text-[10px] font-bold" numberOfLines={1}>{item.title}</Text>
+                              <Text className="text-neutral-500 font-mono text-[8px] uppercase mt-0.5">
+                                {item.format}{item.condition ? ` • ${item.condition}` : ''}
+                              </Text>
+                              {item.external_url && platInfo && item.status === 'active' && (
+                                <Text style={{ color: platInfo.color }} className="font-mono text-[8px] font-bold mt-1">
+                                  BUY ON {platInfo.shortLabel} ↗
+                                </Text>
+                              )}
+                              {isOwnProfile && (
+                                <View className="flex-row gap-1.5 mt-2 pt-2 border-t border-neutral-800">
+                                  <Pressable
+                                    onPress={(e) => {
+                                      e.stopPropagation();
+                                      handleToggleBinSold(item);
+                                    }}
+                                    className="flex-1 bg-neutral-800 border border-neutral-700 py-1 rounded items-center"
+                                  >
+                                    <Text className="text-emerald-400 font-mono text-[8px] font-bold">
+                                      {item.status === 'sold' ? 'RELIST' : 'MARK SOLD'}
+                                    </Text>
+                                  </Pressable>
+                                  <Pressable
+                                    onPress={(e) => {
+                                      e.stopPropagation();
+                                      setEditingBinListing(item);
+                                      setCreateBinListingVisible(true);
+                                    }}
+                                    className="px-2 bg-neutral-800 border border-neutral-700 py-1 rounded items-center justify-center"
+                                  >
+                                    <Ionicons name="pencil" size={10} color="#f59e0b" />
+                                  </Pressable>
+                                  <Pressable
+                                    onPress={(e) => {
+                                      e.stopPropagation();
+                                      handleDeleteBinListing(item);
+                                    }}
+                                    className="px-2 bg-neutral-800 border border-red-900/60 py-1 rounded items-center justify-center"
+                                  >
+                                    <Ionicons name="trash-outline" size={10} color="#f87171" />
+                                  </Pressable>
+                                </View>
+                              )}
                             </View>
                           </Pressable>
                         );
@@ -1248,9 +1367,22 @@ export default function UserProfileScreen() {
                     <View className="bg-neutral-900 border border-neutral-800 rounded-lg p-8 items-center border-dashed">
                       <Ionicons name="cart-outline" size={32} color="#262626" />
                       <Text className="text-neutral-500 font-mono text-center mt-2">The bin is empty.</Text>
-                      <Text className="text-neutral-700 font-mono text-[9px] text-center mt-1">Designate items for sale or trade to see them here.</Text>
+                      <Text className="text-neutral-700 font-mono text-[9px] text-center mt-1">
+                        {isOwnProfile
+                          ? 'Post tapes or discs with eBay, Mercari, Vinted, or Whatnot links.'
+                          : 'No active marketplace listings right now.'}
+                      </Text>
                     </View>
                   )}
+                  <CreateListingModal
+                    visible={createBinListingVisible}
+                    onClose={() => {
+                      setCreateBinListingVisible(false);
+                      setEditingBinListing(null);
+                    }}
+                    userId={currentUserId}
+                    initialListing={editingBinListing}
+                  />
                 </View>
               )}
 

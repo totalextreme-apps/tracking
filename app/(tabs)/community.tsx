@@ -46,6 +46,8 @@ import { BulletinPostItem } from '@/components/BulletinPostItem';
 import { MemberCard } from '@/components/MemberCard';
 import { ReorderTopFiveModal } from '@/components/ReorderTopFiveModal';
 import { SwapMeetView } from '@/components/SwapMeetView';
+import { useMarketplaceListings } from '@/hooks/useMarketplace';
+import { formatListingPrice, getListingPrimaryImage, LISTING_FORMATS, PLATFORM_META } from '@/lib/marketplace';
 import { useReactions } from '@/hooks/useReactions';
 import { ReactionSummary } from '@/components/ReactionSummary';
 import { ReactionPicker } from '@/components/ReactionPicker';
@@ -288,25 +290,18 @@ function PostCommentSection({ postId, initialComments, isFocused, highlightComme
 }
 
 function MarketplaceSection({ setActiveTab, setSelectedSwapTitleKey }: { setActiveTab: (tab: Tab) => void; setSelectedSwapTitleKey: (key: string | null) => void }) {
-  const router = useRouter();
   const { playSound } = useSound();
-  const { data: marketplace, isLoading } = useMarketplaceFeed();
+  const { data: marketplace, isLoading } = useMarketplaceListings();
   const [formatFilter, setFormatFilter] = useState<string | null>(null);
-  const [typeFilter, setTypeFilter] = useState<'movie' | 'tv' | null>(null);
+  const [typeFilter, setTypeFilter] = useState<'movie' | 'tv' | 'lot' | null>(null);
 
   if (isLoading || !marketplace?.length) return null;
 
-  const filteredMarketplace = (marketplace || []).filter((item: any) => {
+  const filteredMarketplace = (marketplace || []).filter((item) => {
     if (formatFilter && item.format !== formatFilter) return false;
-    if (typeFilter) {
-      const isMovie = !!item.movies;
-      if (typeFilter === 'movie' && !isMovie) return false;
-      if (typeFilter === 'tv' && isMovie) return false;
-    }
+    if (typeFilter && item.media_type !== typeFilter) return false;
     return true;
   });
-
-  const getPosterUrl = (path: string | null) => path ? `https://image.tmdb.org/t/p/w200${path}` : null;
 
   return (
     <View style={{
@@ -329,7 +324,7 @@ function MarketplaceSection({ setActiveTab, setSelectedSwapTitleKey }: { setActi
       >
         <View style={{ flex: 1, marginRight: 8 }}>
           <Text style={{ color: '#f59e0b', fontFamily: 'SpaceMono', fontSize: 11, fontWeight: 'bold', letterSpacing: 2, textTransform: 'uppercase' }}>★ COMMUNITY SWAP MEET ★</Text>
-          <Text style={{ color: '#525252', fontFamily: 'SpaceMono', fontSize: 7, textTransform: 'uppercase', marginTop: 2 }}>{filteredMarketplace.length} Items Available • Tap to browse hub</Text>
+          <Text style={{ color: '#525252', fontFamily: 'SpaceMono', fontSize: 7, textTransform: 'uppercase', marginTop: 2 }}>{filteredMarketplace.length} Listings Available • Tap to browse or post</Text>
         </View>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: 'rgba(245,158,11,0.15)', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 4, borderWidth: 1, borderColor: '#f59e0b44' }}>
           <Text style={{ color: '#f59e0b', fontFamily: 'SpaceMono', fontSize: 8, fontWeight: 'bold' }}>GO TO HUB</Text>
@@ -346,11 +341,14 @@ function MarketplaceSection({ setActiveTab, setSelectedSwapTitleKey }: { setActi
           <Pressable onPress={() => setTypeFilter(typeFilter === 'tv' ? null : 'tv')} style={{ backgroundColor: typeFilter === 'tv' ? '#f59e0b22' : '#111', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 4, borderWidth: 1, borderColor: typeFilter === 'tv' ? '#f59e0b' : '#1a1a1a' }}>
             <Text style={{ color: typeFilter === 'tv' ? '#f59e0b' : '#444', fontFamily: 'SpaceMono', fontSize: 8, fontWeight: 'bold' }}>TV</Text>
           </Pressable>
+          <Pressable onPress={() => setTypeFilter(typeFilter === 'lot' ? null : 'lot')} style={{ backgroundColor: typeFilter === 'lot' ? '#f59e0b22' : '#111', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 4, borderWidth: 1, borderColor: typeFilter === 'lot' ? '#f59e0b' : '#1a1a1a' }}>
+            <Text style={{ color: typeFilter === 'lot' ? '#f59e0b' : '#444', fontFamily: 'SpaceMono', fontSize: 8, fontWeight: 'bold' }}>LOT</Text>
+          </Pressable>
         </View>
       </View>
 
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, marginBottom: 12, gap: 8 }}>
-        {['VHS', 'DVD', 'BluRay', '4K', 'Digital'].map(f => (
+        {LISTING_FORMATS.map(f => (
           <Pressable 
             key={f} 
             onPress={() => setFormatFilter(formatFilter === f ? null : f)}
@@ -373,42 +371,52 @@ function MarketplaceSection({ setActiveTab, setSelectedSwapTitleKey }: { setActi
            <Text style={{ color: '#fff', fontFamily: 'SpaceMono', fontSize: 10 }}>No matches in the swap meet.</Text>
         </View>
       ) : (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ height: 160, minHeight: 160 }} contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', height: '100%', minHeight: 140, paddingHorizontal: 16, gap: 12 }}>
-          {filteredMarketplace.map((item: any) => (
-            <Pressable 
-              key={item.id} 
-              onPress={() => {
-                const mediaType = item.movies ? 'movie' : 'tv';
-                const dbId = item.movie_id || item.show_id;
-                setSelectedSwapTitleKey(`${mediaType}_${dbId}`);
-                setActiveTab('swap');
-                playSound('click');
-              }}
-              style={{ width: 100, minWidth: 100, height: 148, minHeight: 148, flexShrink: 0 }}
-            >
-              <View style={{ position: 'relative', width: 100, height: 140, backgroundColor: '#111', borderRadius: 8, overflow: 'hidden', borderWidth: 1, borderColor: '#1a1a1a' }}>
-                <Image 
-                  source={{ uri: getPosterUrl(item.movies?.poster_path || item.shows?.poster_path) || '' }} 
-                  style={{ width: '100%', height: '100%' }} 
-                />
-                <View style={{ position: 'absolute', top: 4, left: 4, flexDirection: 'row', gap: 2 }}>
-                  {item.for_sale && <View style={{ backgroundColor: '#10b981', paddingHorizontal: 4, paddingVertical: 1, borderRadius: 2 }}><Text style={{ color: '#000', fontSize: 6, fontWeight: 'bold', fontFamily: 'SpaceMono' }}>SALE</Text></View>}
-                  {item.for_trade && <View style={{ backgroundColor: '#3b82f6', paddingHorizontal: 4, paddingVertical: 1, borderRadius: 2 }}><Text style={{ color: '#fff', fontSize: 6, fontWeight: 'bold', fontFamily: 'SpaceMono' }}>TRADE</Text></View>}
-                </View>
-                {item.for_sale && item.price && (
-                  <View style={{ position: 'absolute', bottom: 4, right: 4, backgroundColor: 'rgba(0,0,0,0.8)', paddingHorizontal: 4, paddingVertical: 2, borderRadius: 2, borderWidth: 1, borderColor: '#10b98144' }}>
-                    <Text style={{ color: '#10b981', fontSize: 7, fontWeight: 'bold', fontFamily: 'SpaceMono' }}>${item.price}</Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ height: 168, minHeight: 168 }} contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', height: '100%', minHeight: 148, paddingHorizontal: 16, gap: 12 }}>
+          {filteredMarketplace.map((item) => {
+            const imgUrl = getListingPrimaryImage(item, 'w200');
+            const platInfo = item.platform ? PLATFORM_META[item.platform] : null;
+            return (
+              <Pressable 
+                key={item.id} 
+                onPress={() => {
+                  setSelectedSwapTitleKey(item.id);
+                  setActiveTab('swap');
+                  playSound('click');
+                }}
+                style={{ width: 104, minWidth: 104, height: 158, minHeight: 158, flexShrink: 0 }}
+              >
+                <View style={{ position: 'relative', width: 104, height: 136, backgroundColor: '#111', borderRadius: 8, overflow: 'hidden', borderWidth: 1, borderColor: '#1a1a1a' }}>
+                  {imgUrl ? (
+                    <Image source={{ uri: imgUrl }} style={{ width: '100%', height: '100%' }} />
+                  ) : (
+                    <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 6 }}>
+                      <Ionicons name="videocam-outline" size={20} color="#444" />
+                      <Text style={{ color: '#666', fontFamily: 'SpaceMono', fontSize: 7, textAlign: 'center', marginTop: 4 }} numberOfLines={2}>{item.title}</Text>
+                    </View>
+                  )}
+                  <View style={{ position: 'absolute', top: 4, left: 4, flexDirection: 'row', gap: 2 }}>
+                    {platInfo && (
+                      <View style={{ backgroundColor: 'rgba(0,0,0,0.8)', paddingHorizontal: 4, paddingVertical: 1, borderRadius: 2, borderWidth: 1, borderColor: platInfo.border }}>
+                        <Text style={{ color: platInfo.color, fontSize: 6, fontWeight: 'bold', fontFamily: 'SpaceMono' }}>{platInfo.shortLabel}</Text>
+                      </View>
+                    )}
+                    {item.for_trade && <View style={{ backgroundColor: '#3b82f6', paddingHorizontal: 4, paddingVertical: 1, borderRadius: 2 }}><Text style={{ color: '#fff', fontSize: 6, fontWeight: 'bold', fontFamily: 'SpaceMono' }}>TRADE</Text></View>}
                   </View>
-                )}
-              </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 6 }}>
-                <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: '#1a1a1a', overflow: 'hidden', marginRight: 4 }}>
-                  <Image source={{ uri: item.profiles?.avatar_url || '' }} style={{ width: '100%', height: '100%' }} />
+                  {item.for_sale && item.price !== null && (
+                    <View style={{ position: 'absolute', bottom: 4, right: 4, backgroundColor: 'rgba(0,0,0,0.85)', paddingHorizontal: 5, paddingVertical: 2, borderRadius: 3, borderWidth: 1, borderColor: '#10b98144' }}>
+                      <Text style={{ color: '#10b981', fontSize: 8, fontWeight: 'bold', fontFamily: 'SpaceMono' }}>{formatListingPrice(item.price)}</Text>
+                    </View>
+                  )}
                 </View>
-                <Text style={{ color: '#666', fontFamily: 'SpaceMono', fontSize: 8 }} numberOfLines={1}>@{item.profiles?.username}</Text>
-              </View>
-            </Pressable>
-          ))}
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 5 }}>
+                  <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: '#1a1a1a', overflow: 'hidden', marginRight: 4 }}>
+                    {item.profiles?.avatar_url ? <Image source={{ uri: item.profiles.avatar_url }} style={{ width: '100%', height: '100%' }} /> : null}
+                  </View>
+                  <Text style={{ color: '#666', fontFamily: 'SpaceMono', fontSize: 8 }} numberOfLines={1}>@{item.profiles?.username || 'member'}</Text>
+                </View>
+              </Pressable>
+            );
+          })}
         </ScrollView>
       )}
     </View>

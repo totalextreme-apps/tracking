@@ -1,213 +1,155 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import { 
-  View, 
-  Text, 
-  FlatList, 
-  Pressable, 
-  Image, 
-  TextInput, 
-  ActivityIndicator, 
-  StyleSheet, 
-  RefreshControl,
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  Linking,
   Modal,
+  Platform,
+  Pressable,
+  RefreshControl,
   ScrollView,
-  ImageBackground
+  StyleSheet,
+  Text,
+  TextInput,
+  useWindowDimensions,
+  View,
 } from 'react-native';
+import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { useQuery } from '@tanstack/react-query';
-import { STALE_TIMES } from '@/lib/query-client';
-import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import { useSound } from '@/context/SoundContext';
-import { getMovieById, getTvShowById } from '@/lib/tmdb';
-import { BlurView } from 'expo-blur';
-import { LinearGradient } from 'expo-linear-gradient';
+import { CreateListingModal } from '@/components/CreateListingModal';
+import {
+  useDeleteMarketplaceListing,
+  useMarketplaceListings,
+  useUpdateMarketplaceListing,
+} from '@/hooks/useMarketplace';
+import {
+  FORMAT_COLORS,
+  LISTING_FORMATS,
+  PLATFORM_META,
+  formatListingPrice,
+  getListingGroupKey,
+  getListingPrimaryImage,
+  getOptimizedListingImageUrl,
+  type MarketplaceListing,
+  type TrustedMarketplacePlatform,
+} from '@/lib/marketplace';
 
-interface SwapItem {
+interface GroupedMarketplaceTitle {
   id: string;
-  user_id: string;
-  movie_id: number | null;
-  show_id: number | null;
-  format: string;
-  status: string;
-  rating: number | null;
-  edition: string | null;
-  condition: string | null;
-  custom_poster_url: string | null;
-  for_sale: boolean;
-  for_trade: boolean;
-  price: number | null;
-  notes: string | null;
-  created_at: string;
-  movies?: {
-    id: number;
-    tmdb_id: number;
-    title: string;
-    poster_path: string | null;
-    backdrop_path: string | null;
-    release_date: string | null;
-    genres: { id: number; name: string }[] | null;
-  } | null;
-  shows?: {
-    id: number;
-    tmdb_id: number;
-    name: string;
-    poster_path: string | null;
-    backdrop_path: string | null;
-    first_air_date: string | null;
-    genres: { id: number; name: string }[] | null;
-  } | null;
-  profiles?: {
-    id: string;
-    username: string | null;
-    avatar_url: string | null;
-  } | null;
-}
-
-interface GroupedSwapTitle {
-  id: string; // `movie_${id}` or `show_${id}`
-  mediaType: 'movie' | 'tv';
-  tmdbId: number;
   title: string;
-  posterPath: string | null;
-  backdropPath: string | null;
+  mediaType: 'movie' | 'tv' | 'lot';
+  tmdbId: number | null;
+  posterUrl: string | null;
   releaseYear: string;
-  genres: string[];
   minPrice: number | null;
   maxPrice: number | null;
   hasTrade: boolean;
   formats: string[];
-  listings: SwapItem[];
+  platforms: TrustedMarketplacePlatform[];
+  listings: MarketplaceListing[];
 }
 
-const FORMAT_COLORS: Record<string, string> = {
-  '4K': '#eab308',       // Yellow
-  'BluRay': '#3b82f6',   // Blue
-  'DVD': '#a855f7',      // Purple
-  'VHS': '#ef4444',      // Red
-  'Digital': '#10b981',  // Green
-};
-
-export function SwapMeetView({ 
-  selectedSwapTitleKey, 
+export function SwapMeetView({
+  selectedSwapTitleKey,
   setSelectedSwapTitleKey,
-  scrollEnabled = true
-}: { 
-  selectedSwapTitleKey?: string | null; 
+  scrollEnabled = true,
+}: {
+  selectedSwapTitleKey?: string | null;
   setSelectedSwapTitleKey?: (key: string | null) => void;
   scrollEnabled?: boolean;
 }) {
   const router = useRouter();
+  const { width: windowWidth } = useWindowDimensions();
+  const isDesktop = Platform.OS === 'web' && windowWidth >= 768;
   const { userId: currentUserId } = useAuth();
   const { playSound } = useSound();
-  
+
+  const [viewMode, setViewMode] = useState<'feed' | 'by-title'>('feed');
   const [searchQuery, setSearchQuery] = useState('');
-  const [typeFilter, setTypeFilter] = useState<'all' | 'sale' | 'trade'>('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'sale' | 'trade' | 'mine'>('all');
   const [formatFilter, setFormatFilter] = useState<string>('ALL');
-  
-  const [selectedTitle, setSelectedTitle] = useState<GroupedSwapTitle | null>(null);
-  const [synopsis, setSynopsis] = useState('');
-  const [synopsisLoading, setSynopsisLoading] = useState(false);
+  const [platformFilter, setPlatformFilter] = useState<'ALL' | TrustedMarketplacePlatform>('ALL');
 
-  // Load TMDB Synopsis when a title is clicked
-  useEffect(() => {
-    const title = selectedTitle;
-    if (!title) {
-      setSynopsis('');
-      return;
-    }
+  const [createModalVisible, setCreateModalVisible] = useState(false);
+  const [editingListing, setEditingListing] = useState<MarketplaceListing | null>(null);
+  const [selectedListing, setSelectedListing] = useState<MarketplaceListing | null>(null);
+  const [selectedGroup, setSelectedGroup] = useState<GroupedMarketplaceTitle | null>(null);
 
-    async function fetchSynopsis() {
-      if (!title) return;
-      setSynopsisLoading(true);
-      try {
-        if (title.mediaType === 'movie') {
-          const details = await getMovieById(title.tmdbId);
-          setSynopsis(details?.overview || 'No synopsis available.');
-        } else {
-          const details = await getTvShowById(title.tmdbId);
-          setSynopsis(details?.overview || 'No synopsis available.');
-        }
-      } catch (err) {
-        console.error('Error fetching synopsis:', err);
-        setSynopsis('Synopsis unavailable.');
-      } finally {
-        setSynopsisLoading(false);
-      }
-    }
-
-    fetchSynopsis();
-  }, [selectedTitle]);
-
-  // Query: Fetch all listing items
-  const { data: swapItems = [], isLoading, isRefetching, refetch } = useQuery<SwapItem[]>({
-    queryKey: ['swap-meet-items'],
-    staleTime: STALE_TIMES.SOCIAL_FEED,
-    queryFn: async () => {
-      const { data: items, error: itemsError } = await supabase
-        .from('collection_items')
-        .select(`
-          id, user_id, movie_id, show_id, format, status, rating, edition, condition, custom_poster_url, for_sale, for_trade, price, notes, created_at,
-          movies (id, tmdb_id, title, poster_path, backdrop_path, release_date, genres),
-          shows (id, tmdb_id, name, poster_path, backdrop_path, first_air_date, genres)
-        `)
-        .or('for_sale.eq.true,for_trade.eq.true')
-        .order('created_at', { ascending: false });
-
-      if (itemsError) throw itemsError;
-      if (!items || items.length === 0) return [];
-
-      const ownerIds = Array.from(new Set(items.map((i: any) => i.user_id)));
-      const { data: profiles, error: profilesError } = await supabase
-        .from('profiles')
-        .select('id, username, avatar_url')
-        .in('id', ownerIds);
-
-      if (profilesError) throw profilesError;
-
-      return items.map((item: any) => ({
-        ...item,
-        profiles: profiles?.find((p: any) => p.id === item.user_id) || null
-      }));
-    }
+  // Include sold items when viewing "MY LISTINGS" so sellers can relist or clean up
+  const {
+    data: listings = [],
+    isLoading,
+    isRefetching,
+    refetch,
+  } = useMarketplaceListings({
+    includeSold: typeFilter === 'mine',
   });
 
-  // Aggregation/Grouping Logic (In-Memory)
-  const groupedTitles = useMemo(() => {
-    const map: Record<string, GroupedSwapTitle> = {};
+  const updateListing = useUpdateMarketplaceListing(currentUserId);
+  const deleteListing = useDeleteMarketplaceListing(currentUserId);
 
-    swapItems.forEach(item => {
-      const media = item.movies || item.shows;
-      if (!media) return;
+  const filteredListings = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return listings.filter((item) => {
+      if (typeFilter === 'mine') {
+        if (!currentUserId || item.user_id !== currentUserId) return false;
+      } else {
+        if (item.status !== 'active') return false;
+        if (typeFilter === 'sale' && !item.for_sale) return false;
+        if (typeFilter === 'trade' && !item.for_trade) return false;
+      }
 
-      const mediaType = item.movies ? 'movie' : 'tv';
-      const dbId = item.movie_id || item.show_id;
-      const key = `${mediaType}_${dbId}`;
+      if (formatFilter !== 'ALL' && item.format.toLowerCase() !== formatFilter.toLowerCase()) {
+        return false;
+      }
 
-      const title = item.movies?.title || item.shows?.name || '';
-      const tmdbId = media.tmdb_id;
-      const posterPath = media.poster_path;
-      const backdropPath = media.backdrop_path;
-      
-      const rawDate = item.movies?.release_date || item.shows?.first_air_date || '';
-      const releaseYear = rawDate ? rawDate.substring(0, 4) : '';
-      const genres = (media.genres as any[])?.map(g => g.name) || [];
+      if (platformFilter !== 'ALL' && item.platform !== platformFilter) {
+        return false;
+      }
 
+      if (q) {
+        const hay = [
+          item.title,
+          item.edition,
+          item.condition,
+          item.description,
+          item.format,
+          item.platform,
+          item.profiles?.username,
+          ...(item.lot_titles || []),
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+
+      return true;
+    });
+  }, [listings, searchQuery, typeFilter, formatFilter, platformFilter, currentUserId]);
+
+  const groupedTitles = useMemo<GroupedMarketplaceTitle[]>(() => {
+    const map: Record<string, GroupedMarketplaceTitle> = {};
+
+    filteredListings.forEach((item) => {
+      const key = getListingGroupKey(item);
       if (!map[key]) {
         map[key] = {
           id: key,
-          mediaType,
-          tmdbId,
-          title,
-          posterPath,
-          backdropPath,
-          releaseYear,
-          genres,
+          title: item.title,
+          mediaType: item.media_type,
+          tmdbId: item.tmdb_id,
+          posterUrl: getListingPrimaryImage(item, 'w300'),
+          releaseYear: item.release_year || '',
           minPrice: null,
           maxPrice: null,
           hasTrade: false,
           formats: [],
+          platforms: [],
           listings: [],
         };
       }
@@ -215,125 +157,382 @@ export function SwapMeetView({
       const g = map[key];
       g.listings.push(item);
 
-      if (item.for_sale && item.price !== null) {
+      if (!g.posterUrl) {
+        g.posterUrl = getListingPrimaryImage(item, 'w300');
+      }
+      if (item.for_sale && item.price !== null && item.price !== undefined) {
         if (g.minPrice === null || item.price < g.minPrice) g.minPrice = item.price;
         if (g.maxPrice === null || item.price > g.maxPrice) g.maxPrice = item.price;
       }
-      if (item.for_trade) {
-        g.hasTrade = true;
-      }
-
-      if (!g.formats.includes(item.format)) {
-        g.formats.push(item.format);
-      }
+      if (item.for_trade) g.hasTrade = true;
+      if (!g.formats.includes(item.format)) g.formats.push(item.format);
+      if (item.platform && !g.platforms.includes(item.platform)) g.platforms.push(item.platform);
     });
 
     return Object.values(map);
-  }, [swapItems]);
+  }, [filteredListings]);
 
-  // Pre-select title from parent preview selection
+  // Pre-select a listing or group when navigated from Community preview
   useEffect(() => {
-    if (selectedSwapTitleKey && groupedTitles.length > 0) {
-      const match = groupedTitles.find(g => g.id === selectedSwapTitleKey);
-      if (match) {
-        setSelectedTitle(match);
-        setSelectedSwapTitleKey?.(null); // Clear
+    if (!selectedSwapTitleKey || listings.length === 0) return;
+
+    const directListing = listings.find((l) => l.id === selectedSwapTitleKey);
+    if (directListing) {
+      setSelectedListing(directListing);
+      setSelectedSwapTitleKey?.(null);
+      return;
+    }
+
+    const groupMatch = groupedTitles.find((g) => g.id === selectedSwapTitleKey);
+    if (groupMatch) {
+      if (groupMatch.listings.length === 1) {
+        setSelectedListing(groupMatch.listings[0]);
+      } else {
+        setSelectedGroup(groupMatch);
+      }
+      setSelectedSwapTitleKey?.(null);
+    }
+  }, [selectedSwapTitleKey, listings, groupedTitles, setSelectedSwapTitleKey]);
+
+  // Keep open modals in sync with refreshed listings
+  useEffect(() => {
+    if (selectedListing) {
+      const updated = listings.find((l) => l.id === selectedListing.id);
+      if (updated) setSelectedListing(updated);
+    }
+    if (selectedGroup) {
+      const updatedGroup = groupedTitles.find((g) => g.id === selectedGroup.id);
+      if (updatedGroup) setSelectedGroup(updatedGroup);
+      else setSelectedGroup(null);
+    }
+  }, [listings, groupedTitles]);
+
+  const handleOpenExternalUrl = async (url?: string | null) => {
+    if (!url) return;
+    playSound('click');
+    try {
+      await Linking.openURL(url);
+    } catch {
+      if (Platform.OS === 'web') {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      } else {
+        Alert.alert('Unable to open link', 'Could not open the external marketplace link.');
       }
     }
-  }, [selectedSwapTitleKey, groupedTitles]);
+  };
 
-  // Filter Grouped Titles
-  const filteredGroupedTitles = useMemo(() => {
-    return groupedTitles.filter(group => {
-      const matchesSearch = group.title.toLowerCase().includes(searchQuery.toLowerCase());
-
-      const matchesType = 
-        typeFilter === 'all' || 
-        (typeFilter === 'sale' && group.listings.some(l => l.for_sale)) || 
-        (typeFilter === 'trade' && group.listings.some(l => l.for_trade));
-
-      const matchesFormat = 
-        formatFilter === 'ALL' || 
-        group.formats.some(f => f.toLowerCase() === formatFilter.toLowerCase());
-
-      return matchesSearch && matchesType && matchesFormat;
-    });
-  }, [groupedTitles, searchQuery, typeFilter, formatFilter]);
-
-  const handleContactSeller = (item: SwapItem) => {
+  const handleContactSeller = (item: MarketplaceListing) => {
     playSound('click');
-    const title = item.movies?.title || item.shows?.name || 'this item';
-    const prefillMessage = `Hey @${item.profiles?.username || 'member'}, I saw your copy of "${title}" (${item.format}) listed in The Swap Meet for ${item.for_sale ? `$${item.price?.toFixed(2)}` : 'trade'}. Is it still available?`;
-    
-    setSelectedTitle(null); // Close modal
+    const offerText = item.for_sale && item.price !== null ? formatListingPrice(item.price) : 'trade';
+    const prefillMessage = `Hey @${item.profiles?.username || 'member'}, I saw your copy of "${item.title}" (${item.format}) in The Swap Meet for ${offerText}. Is it still available?`;
+
+    setSelectedListing(null);
+    setSelectedGroup(null);
     router.push({
       pathname: `/(tabs)/profile/chat/${item.user_id}` as any,
-      params: { prefill: prefillMessage }
+      params: { prefill: prefillMessage },
     });
   };
 
-  const renderTitleCard = ({ item }: { item: GroupedSwapTitle }) => {
-    const posterUrl = item.posterPath ? `https://image.tmdb.org/t/p/w300${item.posterPath}` : null;
-    
-    // Compute display pricing
-    let priceLabel = '';
-    if (item.minPrice !== null) {
-      if (item.minPrice === item.maxPrice) {
-        priceLabel = `$${item.minPrice.toFixed(2)}`;
-      } else {
-        priceLabel = `$${item.minPrice.toFixed(2)} - $${item.maxPrice?.toFixed(2)}`;
+  const handleToggleSold = async (item: MarketplaceListing) => {
+    const nextStatus = item.status === 'sold' ? 'active' : 'sold';
+    try {
+      await updateListing.mutateAsync({ id: item.id, status: nextStatus });
+      if (nextStatus === 'sold' && typeFilter !== 'mine') {
+        setSelectedListing(null);
       }
+    } catch (e: any) {
+      const msg = e?.message || 'Failed to update listing status.';
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Error', msg);
     }
-    
+  };
+
+  const handleDeleteListing = (item: MarketplaceListing) => {
+    const runDelete = async () => {
+      try {
+        await deleteListing.mutateAsync({ id: item.id, image_urls: item.image_urls });
+        setSelectedListing(null);
+      } catch (e: any) {
+        const msg = e?.message || 'Failed to delete listing.';
+        if (Platform.OS === 'web') window.alert(msg);
+        else Alert.alert('Error', msg);
+      }
+    };
+
+    if (Platform.OS === 'web') {
+      if (window.confirm(`Delete "${item.title}" from The Swap Meet?`)) {
+        runDelete();
+      }
+      return;
+    }
+
+    Alert.alert('Delete Listing?', `Remove "${item.title}" from The Swap Meet?`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: runDelete },
+    ]);
+  };
+
+  const handleOpenCreate = () => {
+    playSound('click');
+    if (!currentUserId) {
+      const msg = 'Please sign in to post a listing to The Swap Meet.';
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Sign In Required', msg);
+      return;
+    }
+    setEditingListing(null);
+    setCreateModalVisible(true);
+  };
+
+  const handleOpenEdit = (item: MarketplaceListing) => {
+    playSound('click');
+    setSelectedListing(null);
+    setSelectedGroup(null);
+    setEditingListing(item);
+    setCreateModalVisible(true);
+  };
+
+  const renderFeedCard = ({ item }: { item: MarketplaceListing }) => {
+    const imageUrl = getListingPrimaryImage(item, 'w300');
+    const platformInfo = item.platform ? PLATFORM_META[item.platform] : null;
+    const formatColor = FORMAT_COLORS[item.format] || '#737373';
+    const isSold = item.status === 'sold';
+
     return (
-      <Pressable 
+      <Pressable
         onPress={() => {
           playSound('click');
-          setSelectedTitle(item);
+          setSelectedListing(item);
         }}
-        style={styles.cardContainer}
+        style={[
+          styles.feedCard,
+          isDesktop ? styles.feedCardDesktop : styles.feedCardMobile,
+          isSold && { opacity: 0.6 },
+        ]}
       >
-        {/* Poster */}
-        <View style={styles.posterContainer}>
-          {posterUrl ? (
-            <Image source={{ uri: posterUrl }} style={styles.poster} />
+        <View style={styles.feedImageBox}>
+          {imageUrl ? (
+            <Image source={{ uri: imageUrl }} style={styles.feedImage} contentFit="cover" cachePolicy="memory-disk" />
           ) : (
             <View style={styles.placeholderPoster}>
-              <Ionicons name="film-outline" size={24} color="#525252" />
+              <Ionicons name="videocam-outline" size={28} color="#404040" />
+              <Text style={styles.placeholderText}>{item.format}</Text>
+            </View>
+          )}
+
+          {/* Top-left badges */}
+          <View style={styles.cardTopBadges}>
+            <View style={[styles.formatChip, { backgroundColor: formatColor }]}>
+              <Text style={styles.formatChipText}>
+                {item.format === 'BluRay' ? 'BLU-RAY' : item.format.toUpperCase()}
+              </Text>
+            </View>
+            {item.media_type === 'lot' && (
+              <View style={styles.lotChip}>
+                <Text style={styles.lotChipText}>
+                  {item.lot_titles && item.lot_titles.length > 0
+                    ? `LOT • ${item.lot_titles.length}`
+                    : 'LOT'}
+                </Text>
+              </View>
+            )}
+          </View>
+
+          {/* Sold overlay */}
+          {isSold && (
+            <View style={styles.soldOverlay}>
+              <Text style={styles.soldOverlayText}>SOLD</Text>
+            </View>
+          )}
+
+          {/* Bottom price / trade bar */}
+          <View style={styles.cardBottomBadges}>
+            {item.for_sale && item.price !== null && (
+              <View style={styles.pricePill}>
+                <Text style={styles.pricePillText}>{formatListingPrice(item.price)}</Text>
+              </View>
+            )}
+            {item.for_trade && (
+              <View style={styles.tradeBadgeSmall}>
+                <Text style={styles.tradeBadgeTextSmall}>TRADE</Text>
+              </View>
+            )}
+          </View>
+        </View>
+
+        <View style={styles.feedCardBody}>
+          <Text style={styles.feedCardTitle} numberOfLines={2}>
+            {item.title}
+          </Text>
+
+          <View style={styles.feedMetaRow}>
+            {item.media_type === 'lot' && item.lot_titles && item.lot_titles.length > 0 ? (
+              <Text style={styles.feedLotPreview} numberOfLines={1}>
+                {item.lot_titles.slice(0, 2).join(', ')}
+                {item.lot_titles.length > 2 ? ` +${item.lot_titles.length - 2} more` : ''}
+              </Text>
+            ) : item.condition ? (
+              <Text style={styles.feedConditionText} numberOfLines={1}>
+                {item.condition}
+              </Text>
+            ) : (
+              <Text style={styles.feedConditionText} numberOfLines={1}>
+                {item.edition || 'Physical Copy'}
+              </Text>
+            )}
+          </View>
+
+          <View style={styles.feedCardFooter}>
+            <View style={styles.sellerMiniRow}>
+              {item.profiles?.avatar_url ? (
+                <Image source={{ uri: item.profiles.avatar_url }} style={styles.sellerMiniAvatar} />
+              ) : (
+                <View style={styles.sellerMiniAvatarEmpty}>
+                  <Ionicons name="person" size={9} color="#737373" />
+                </View>
+              )}
+              <Text style={styles.sellerMiniName} numberOfLines={1}>
+                @{item.profiles?.username || 'member'}
+              </Text>
+            </View>
+
+            {platformInfo && (
+              <View
+                style={[
+                  styles.platformBadge,
+                  { backgroundColor: platformInfo.bg, borderColor: platformInfo.border },
+                ]}
+              >
+                <Text style={[styles.platformBadgeText, { color: platformInfo.color }]}>
+                  {platformInfo.shortLabel}
+                </Text>
+              </View>
+            )}
+          </View>
+
+          {currentUserId === item.user_id && typeFilter === 'mine' && (
+            <View style={styles.cardOwnerBar}>
+              <Pressable
+                onPress={(e) => {
+                  e.stopPropagation();
+                  handleToggleSold(item);
+                }}
+                style={styles.cardOwnerBtn}
+              >
+                <Ionicons
+                  name={isSold ? 'refresh' : 'checkmark-done'}
+                  size={11}
+                  color="#10b981"
+                />
+                <Text style={[styles.cardOwnerBtnText, { color: '#10b981' }]}>
+                  {isSold ? 'RELIST' : 'SOLD'}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={(e) => {
+                  e.stopPropagation();
+                  handleOpenEdit(item);
+                }}
+                style={styles.cardOwnerBtn}
+              >
+                <Ionicons name="pencil" size={11} color="#f59e0b" />
+              </Pressable>
+              <Pressable
+                onPress={(e) => {
+                  e.stopPropagation();
+                  handleDeleteListing(item);
+                }}
+                style={[styles.cardOwnerBtn, { borderColor: '#7f1d1d' }]}
+              >
+                <Ionicons name="trash-outline" size={11} color="#f87171" />
+              </Pressable>
+            </View>
+          )}
+        </View>
+      </Pressable>
+    );
+  };
+
+  const renderGroupCard = ({ item }: { item: GroupedMarketplaceTitle }) => {
+    let priceLabel = '';
+    if (item.minPrice !== null) {
+      priceLabel =
+        item.minPrice === item.maxPrice
+          ? formatListingPrice(item.minPrice)
+          : `${formatListingPrice(item.minPrice)} - ${formatListingPrice(item.maxPrice)}`;
+    }
+
+    return (
+      <Pressable
+        onPress={() => {
+          playSound('click');
+          if (item.listings.length === 1) {
+            setSelectedListing(item.listings[0]);
+          } else {
+            setSelectedGroup(item);
+          }
+        }}
+        style={styles.groupCard}
+      >
+        <View style={styles.groupPosterBox}>
+          {item.posterUrl ? (
+            <Image source={{ uri: item.posterUrl }} style={styles.groupPoster} />
+          ) : (
+            <View style={styles.placeholderPoster}>
+              <Ionicons name="film-outline" size={22} color="#525252" />
             </View>
           )}
         </View>
 
-        {/* Details */}
-        <View style={styles.detailsContainer}>
+        <View style={styles.groupDetails}>
           <View>
             <View style={styles.titleRow}>
-              <Text style={styles.cardTitle} numberOfLines={1}>{item.title}</Text>
-              <Text style={styles.yearText}>({item.releaseYear})</Text>
+              <Text style={styles.groupTitle} numberOfLines={1}>
+                {item.title}
+              </Text>
+              {!!item.releaseYear && <Text style={styles.yearText}>({item.releaseYear})</Text>}
             </View>
-            <Text style={styles.genreList} numberOfLines={1}>{item.genres.join(' • ')}</Text>
 
-            {/* Copies Count & Available Formats */}
             <View style={styles.formatRow}>
-              {item.formats.map(fmt => (
-                <View key={fmt} style={[styles.formatChip, { backgroundColor: FORMAT_COLORS[fmt] || '#737373' }]}>
-                  <Text style={styles.formatChipText}>{fmt.toUpperCase()}</Text>
+              {item.formats.map((fmt) => (
+                <View
+                  key={fmt}
+                  style={[styles.formatChip, { backgroundColor: FORMAT_COLORS[fmt] || '#737373' }]}
+                >
+                  <Text style={styles.formatChipText}>
+                    {fmt === 'BluRay' ? 'BLU-RAY' : fmt.toUpperCase()}
+                  </Text>
+                </View>
+              ))}
+              {item.platforms.map((plat) => (
+                <View
+                  key={plat}
+                  style={[
+                    styles.platformBadge,
+                    {
+                      backgroundColor: PLATFORM_META[plat].bg,
+                      borderColor: PLATFORM_META[plat].border,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.platformBadgeText, { color: PLATFORM_META[plat].color }]}>
+                    {PLATFORM_META[plat].shortLabel}
+                  </Text>
                 </View>
               ))}
             </View>
           </View>
 
-          {/* Footer stats */}
-          <View style={styles.cardFooter}>
+          <View style={styles.groupFooter}>
             <View style={styles.listingsCountRow}>
-              <Ionicons name="copy-outline" size={10} color="#737373" />
-              <Text style={styles.listingsCountText}>{item.listings.length} copies</Text>
+              <Ionicons name="copy-outline" size={11} color="#737373" />
+              <Text style={styles.listingsCountText}>
+                {item.listings.length} {item.listings.length === 1 ? 'listing' : 'listings'}
+              </Text>
             </View>
-
             <View style={styles.priceContainer}>
-              {priceLabel !== '' && (
-                <Text style={styles.minPriceText}>{priceLabel}</Text>
-              )}
+              {priceLabel !== '' && <Text style={styles.minPriceText}>{priceLabel}</Text>}
               {item.hasTrade && (
                 <View style={styles.tradeBadgeSmall}>
                   <Text style={styles.tradeBadgeTextSmall}>TRADE</Text>
@@ -346,250 +545,589 @@ export function SwapMeetView({
     );
   };
 
+  const renderListingModal = () => {
+    if (!selectedListing) return null;
+    const isOwner = currentUserId === selectedListing.user_id;
+    const photos =
+      selectedListing.image_urls && selectedListing.image_urls.length > 0
+        ? selectedListing.image_urls
+        : selectedListing.poster_path
+          ? [getListingPrimaryImage(selectedListing, 'w500')!]
+          : [];
+    const platformInfo = selectedListing.platform ? PLATFORM_META[selectedListing.platform] : null;
+
+    return (
+      <Modal
+        visible={!!selectedListing}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setSelectedListing(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalTopBar}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <View
+                  style={[
+                    styles.formatChip,
+                    { backgroundColor: FORMAT_COLORS[selectedListing.format] || '#737373' },
+                  ]}
+                >
+                  <Text style={styles.formatChipText}>
+                    {selectedListing.format === 'BluRay'
+                      ? 'BLU-RAY'
+                      : selectedListing.format.toUpperCase()}
+                  </Text>
+                </View>
+                {selectedListing.status === 'sold' && (
+                  <View style={styles.soldChip}>
+                    <Text style={styles.soldChipText}>SOLD</Text>
+                  </View>
+                )}
+              </View>
+              <Pressable onPress={() => setSelectedListing(null)} style={styles.closeBtn}>
+                <Ionicons name="close" size={18} color="#fff" />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ padding: 16, paddingBottom: 24 }}
+            >
+              {/* Photo Carousel */}
+              {photos.length > 0 && (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 10, marginBottom: 14 }}
+                >
+                  {photos.map((url, idx) => (
+                    <Image
+                      key={`${url}-${idx}`}
+                      source={{ uri: getOptimizedListingImageUrl(url, 800) || url }}
+                      style={styles.detailPhoto}
+                      contentFit="cover"
+                      cachePolicy="memory-disk"
+                    />
+                  ))}
+                </ScrollView>
+              )}
+
+              <Text style={styles.detailTitle}>
+                {selectedListing.title}
+                {selectedListing.release_year ? ` (${selectedListing.release_year})` : ''}
+              </Text>
+
+              {/* Price & Trade Badges */}
+              <View style={styles.detailBadgesRow}>
+                {selectedListing.for_sale && selectedListing.price !== null && (
+                  <Text style={styles.detailPrice}>
+                    {formatListingPrice(selectedListing.price)}
+                  </Text>
+                )}
+                {selectedListing.for_trade && (
+                  <View style={styles.tradeBadgeLarge}>
+                    <Text style={styles.tradeBadgeTextLarge}>OPEN TO TRADES</Text>
+                  </View>
+                )}
+                {platformInfo && (
+                  <View
+                    style={[
+                      styles.platformBadge,
+                      { backgroundColor: platformInfo.bg, borderColor: platformInfo.border },
+                    ]}
+                  >
+                    <Text style={[styles.platformBadgeText, { color: platformInfo.color }]}>
+                      {platformInfo.label.toUpperCase()}
+                    </Text>
+                  </View>
+                )}
+              </View>
+
+              {/* Condition / Edition Metadata */}
+              {(selectedListing.condition || selectedListing.edition) && (
+                <View style={styles.metaGrid}>
+                  {selectedListing.condition && (
+                    <View style={styles.metaItem}>
+                      <Text style={styles.metaLabel}>CONDITION</Text>
+                      <Text style={styles.metaValue}>{selectedListing.condition}</Text>
+                    </View>
+                  )}
+                  {selectedListing.edition && (
+                    <View style={styles.metaItem}>
+                      <Text style={styles.metaLabel}>EDITION</Text>
+                      <Text style={styles.metaValue}>{selectedListing.edition}</Text>
+                    </View>
+                  )}
+                </View>
+              )}
+
+              {selectedListing.media_type === 'lot' &&
+                selectedListing.lot_titles &&
+                selectedListing.lot_titles.length > 0 && (
+                  <View style={styles.lotTitlesBox}>
+                    <Text style={styles.metaLabel}>
+                      INCLUDED IN THIS LOT ({selectedListing.lot_titles.length})
+                    </Text>
+                    <View style={styles.lotTitlesWrap}>
+                      {selectedListing.lot_titles.map((lt, idx) => (
+                        <View key={`${lt}-${idx}`} style={styles.lotTitleBadge}>
+                          <Ionicons name="film-outline" size={10} color="#f59e0b" />
+                          <Text style={styles.lotTitleBadgeText}>{lt}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  </View>
+                )}
+
+              {selectedListing.description && (
+                <View style={styles.descriptionBox}>
+                  <Text style={styles.metaLabel}>SELLER NOTES</Text>
+                  <Text style={styles.descriptionText}>{selectedListing.description}</Text>
+                </View>
+              )}
+
+              {/* Seller Card */}
+              <Pressable
+                onPress={() => {
+                  setSelectedListing(null);
+                  router.push(`/profile/${selectedListing.user_id}` as any);
+                }}
+                style={styles.sellerCard}
+              >
+                {selectedListing.profiles?.avatar_url ? (
+                  <Image
+                    source={{ uri: selectedListing.profiles.avatar_url }}
+                    style={styles.sellerAvatar}
+                  />
+                ) : (
+                  <View style={styles.sellerAvatarEmpty}>
+                    <Ionicons name="person" size={14} color="#737373" />
+                  </View>
+                )}
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.sellerName}>
+                    @{selectedListing.profiles?.username || 'member'}
+                  </Text>
+                  <Text style={styles.sellerDate}>
+                    Posted {new Date(selectedListing.created_at).toLocaleDateString()}
+                  </Text>
+                </View>
+                <Text style={styles.viewProfileLink}>VIEW PROFILE →</Text>
+              </Pressable>
+
+              {/* Primary Off-App Purchase CTA */}
+              {selectedListing.external_url && selectedListing.status === 'active' && (
+                <View style={{ marginTop: 14 }}>
+                  <Pressable
+                    onPress={() => handleOpenExternalUrl(selectedListing.external_url)}
+                    style={[
+                      styles.buyExternalBtn,
+                      platformInfo && { backgroundColor: platformInfo.color },
+                    ]}
+                  >
+                    <Ionicons name="open-outline" size={16} color="#000" />
+                    <Text style={styles.buyExternalBtnText}>
+                      BUY ON {platformInfo ? platformInfo.shortLabel : 'MARKETPLACE'}
+                    </Text>
+                  </Pressable>
+                  <Text style={styles.offAppNote}>
+                    Opens verified {platformInfo?.label || 'marketplace'} listing in your browser. All
+                    purchases are completed off-app.
+                  </Text>
+                </View>
+              )}
+
+              {/* Secondary Contact CTA (for non-owners) */}
+              {!isOwner && selectedListing.status === 'active' && (
+                <Pressable
+                  onPress={() => handleContactSeller(selectedListing)}
+                  style={styles.messageSellerBtn}
+                >
+                  <Ionicons name="chatbubble-outline" size={14} color="#f59e0b" />
+                  <Text style={styles.messageSellerBtnText}>
+                    {selectedListing.for_trade ? 'MESSAGE TO TRADE / ASK' : 'MESSAGE SELLER'}
+                  </Text>
+                </Pressable>
+              )}
+
+              {/* Owner Controls */}
+              {isOwner && (
+                <View style={styles.ownerActionsRow}>
+                  <Pressable
+                    onPress={() => handleOpenEdit(selectedListing)}
+                    style={styles.ownerActionBtn}
+                  >
+                    <Ionicons name="pencil" size={13} color="#f59e0b" />
+                    <Text style={styles.ownerActionText}>EDIT</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => handleToggleSold(selectedListing)}
+                    style={styles.ownerActionBtn}
+                  >
+                    <Ionicons
+                      name={selectedListing.status === 'sold' ? 'refresh' : 'checkmark-done'}
+                      size={13}
+                      color="#10b981"
+                    />
+                    <Text style={[styles.ownerActionText, { color: '#10b981' }]}>
+                      {selectedListing.status === 'sold' ? 'RELIST' : 'MARK SOLD'}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => handleDeleteListing(selectedListing)}
+                    style={[styles.ownerActionBtn, { borderColor: '#7f1d1d' }]}
+                  >
+                    <Ionicons name="trash-outline" size={13} color="#f87171" />
+                    <Text style={[styles.ownerActionText, { color: '#f87171' }]}>DELETE</Text>
+                  </Pressable>
+                </View>
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+    );
+  };
+
+  const renderGroupModal = () => {
+    if (!selectedGroup) return null;
+    return (
+      <Modal
+        visible={!!selectedGroup}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setSelectedGroup(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalTopBar}>
+              <View style={{ flex: 1, marginRight: 10 }}>
+                <Text style={styles.groupModalTitle} numberOfLines={1}>
+                  {selectedGroup.title}
+                  {selectedGroup.releaseYear ? ` (${selectedGroup.releaseYear})` : ''}
+                </Text>
+                <Text style={styles.groupModalSub}>
+                  {selectedGroup.listings.length} COPIES AVAILABLE IN THE BIN
+                </Text>
+              </View>
+              <Pressable onPress={() => setSelectedGroup(null)} style={styles.closeBtn}>
+                <Ionicons name="close" size={18} color="#fff" />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ padding: 14, gap: 10 }}
+            >
+              {selectedGroup.listings.map((item) => {
+                const thumb = getListingPrimaryImage(item, 'w200');
+                const platformInfo = item.platform ? PLATFORM_META[item.platform] : null;
+                return (
+                  <Pressable
+                    key={item.id}
+                    onPress={() => {
+                      setSelectedGroup(null);
+                      setSelectedListing(item);
+                    }}
+                    style={styles.groupListingRow}
+                  >
+                    {thumb ? (
+                      <Image source={{ uri: thumb }} style={styles.groupListingThumb} />
+                    ) : (
+                      <View style={[styles.groupListingThumb, styles.placeholderPoster]}>
+                        <Ionicons name="film-outline" size={16} color="#525252" />
+                      </View>
+                    )}
+                    <View style={{ flex: 1 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <View
+                          style={[
+                            styles.formatChip,
+                            { backgroundColor: FORMAT_COLORS[item.format] || '#737373' },
+                          ]}
+                        >
+                          <Text style={styles.formatChipText}>
+                            {item.format === 'BluRay' ? 'BLU-RAY' : item.format.toUpperCase()}
+                          </Text>
+                        </View>
+                        {item.condition && (
+                          <Text style={styles.groupListingCond}>{item.condition}</Text>
+                        )}
+                        {platformInfo && (
+                          <View
+                            style={[
+                              styles.platformBadge,
+                              { backgroundColor: platformInfo.bg, borderColor: platformInfo.border },
+                            ]}
+                          >
+                            <Text style={[styles.platformBadgeText, { color: platformInfo.color }]}>
+                              {platformInfo.shortLabel}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                      {item.edition && (
+                        <Text style={styles.groupListingEdition} numberOfLines={1}>
+                          {item.edition}
+                        </Text>
+                      )}
+                      <Text style={styles.groupListingSeller}>
+                        @{item.profiles?.username || 'member'}
+                      </Text>
+                    </View>
+                    <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                      {item.for_sale && item.price !== null && (
+                        <Text style={styles.minPriceText}>{formatListingPrice(item.price)}</Text>
+                      )}
+                      {item.for_trade && (
+                        <View style={styles.tradeBadgeSmall}>
+                          <Text style={styles.tradeBadgeTextSmall}>TRADE</Text>
+                        </View>
+                      )}
+                      <Ionicons name="chevron-forward" size={14} color="#525252" />
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+    );
+  };
+
+  const numColumns = viewMode === 'feed' ? (isDesktop ? 4 : 2) : 1;
+
   return (
     <View style={styles.container}>
-      {/* Search and Filters */}
-      <View style={styles.filterSection}>
+      {/* Top Banner & Post Button */}
+      <View style={styles.topHeader}>
+        <View style={{ flex: 1, marginRight: 10 }}>
+          <Text style={styles.hubTitle}>THE SWAP MEET</Text>
+          <Text style={styles.hubSubtitle}>
+            OFF-APP MARKETPLACE • EBAY • MERCARI • VINTED • WHATNOT
+          </Text>
+        </View>
+        <Pressable onPress={handleOpenCreate} style={styles.postBtn}>
+          <Ionicons name="add-circle" size={15} color="#000" />
+          <Text style={styles.postBtnText}>POST LISTING</Text>
+        </Pressable>
+      </View>
+
+      {/* Search + View Mode Toggle */}
+      <View style={styles.searchControlsRow}>
         <View style={styles.searchBar}>
-          <Ionicons name="search" size={14} color="#737373" style={{ marginRight: 6 }} />
+          <Ionicons name="search" size={15} color="#737373" />
           <TextInput
-            placeholder="Search Swap Meet titles..."
-            placeholderTextColor="#525252"
-            style={styles.searchInput}
             value={searchQuery}
             onChangeText={setSearchQuery}
+            placeholder="Search tapes, movies, sellers..."
+            placeholderTextColor="#525252"
+            style={styles.searchInput}
           />
-          {searchQuery !== '' && (
+          {searchQuery.length > 0 && (
             <Pressable onPress={() => setSearchQuery('')}>
-              <Ionicons name="close-circle" size={14} color="#737373" />
+              <Ionicons name="close-circle" size={15} color="#737373" />
             </Pressable>
           )}
         </View>
 
-        <View style={styles.quickFilterRow}>
-          <View style={styles.btnGroup}>
-            {(['all', 'sale', 'trade'] as const).map(t => (
-              <Pressable
-                key={t}
-                onPress={() => {
-                  playSound('click');
-                  setTypeFilter(t);
-                }}
-                style={[
-                  styles.filterBtn,
-                  typeFilter === t && styles.activeFilterBtn
-                ]}
-              >
-                <Text style={[styles.filterBtnText, typeFilter === t && styles.activeFilterBtnText]}>
-                  {t.toUpperCase()}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.formatScroll}>
-            {['ALL', '4K', 'BluRay', 'DVD', 'VHS', 'Digital'].map(fmt => (
-              <Pressable
-                key={fmt}
-                onPress={() => {
-                  playSound('click');
-                  setFormatFilter(fmt);
-                }}
-                style={[
-                  styles.chip,
-                  formatFilter === fmt && styles.activeChip
-                ]}
-              >
-                <Text style={[styles.chipText, formatFilter === fmt && styles.activeChipText]}>
-                  {fmt === 'BluRay' ? 'BLU-RAY' : fmt}
-                </Text>
-              </Pressable>
-            ))}
-          </ScrollView>
+        <View style={styles.viewToggle}>
+          <Pressable
+            onPress={() => {
+              playSound('click');
+              setViewMode('feed');
+            }}
+            style={[styles.viewToggleBtn, viewMode === 'feed' && styles.viewToggleBtnActive]}
+          >
+            <Text
+              style={[styles.viewToggleText, viewMode === 'feed' && styles.viewToggleTextActive]}
+            >
+              FEED
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              playSound('click');
+              setViewMode('by-title');
+            }}
+            style={[styles.viewToggleBtn, viewMode === 'by-title' && styles.viewToggleBtnActive]}
+          >
+            <Text
+              style={[
+                styles.viewToggleText,
+                viewMode === 'by-title' && styles.viewToggleTextActive,
+              ]}
+            >
+              BY TITLE
+            </Text>
+          </Pressable>
         </View>
       </View>
 
-      {/* List content */}
+      {/* Type + Platform Filters */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.filterStrip}
+      >
+        {(
+          [
+            { id: 'all', label: 'ALL' },
+            { id: 'sale', label: 'FOR SALE' },
+            { id: 'trade', label: 'FOR TRADE' },
+            ...(currentUserId ? [{ id: 'mine', label: 'MY LISTINGS' }] : []),
+          ] as const
+        ).map((tab) => (
+          <Pressable
+            key={tab.id}
+            onPress={() => {
+              playSound('click');
+              setTypeFilter(tab.id as any);
+            }}
+            style={[styles.filterPill, typeFilter === tab.id && styles.filterPillActive]}
+          >
+            <Text
+              style={[styles.filterPillText, typeFilter === tab.id && styles.filterPillTextActive]}
+            >
+              {tab.label}
+            </Text>
+          </Pressable>
+        ))}
+
+        <View style={styles.filterDivider} />
+
+        {(['ALL', 'ebay', 'mercari', 'vinted', 'whatnot'] as const).map((plat) => {
+          const active = platformFilter === plat;
+          const meta = plat === 'ALL' ? null : PLATFORM_META[plat];
+          return (
+            <Pressable
+              key={plat}
+              onPress={() => {
+                playSound('click');
+                setPlatformFilter(plat);
+              }}
+              style={[
+                styles.filterPill,
+                active &&
+                  (meta
+                    ? { backgroundColor: meta.bg, borderColor: meta.border }
+                    : styles.filterPillActive),
+              ]}
+            >
+              <Text
+                style={[
+                  styles.filterPillText,
+                  active && { color: meta ? meta.color : '#000' },
+                ]}
+              >
+                {plat === 'ALL' ? 'ALL SITES' : meta!.shortLabel}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      {/* Format Filters */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.filterStrip}
+      >
+        {['ALL', ...LISTING_FORMATS].map((fmt) => {
+          const active = formatFilter === fmt;
+          return (
+            <Pressable
+              key={fmt}
+              onPress={() => {
+                playSound('click');
+                setFormatFilter(fmt);
+              }}
+              style={[
+                styles.formatFilterChip,
+                active && {
+                  backgroundColor: fmt === 'ALL' ? '#f59e0b' : FORMAT_COLORS[fmt] || '#f59e0b',
+                  borderColor: 'transparent',
+                },
+              ]}
+            >
+              <Text style={[styles.formatFilterText, active && { color: '#000' }]}>
+                {fmt === 'BluRay' ? 'BLU-RAY' : fmt.toUpperCase()}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      {/* Results List */}
       {isLoading ? (
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color="#f59e0b" />
-          <Text style={styles.loadingText}>Opening swap bins...</Text>
+        <View style={styles.emptyState}>
+          <ActivityIndicator color="#f59e0b" />
+          <Text style={styles.emptySubtitle}>Loading The Bin...</Text>
         </View>
-      ) : filteredGroupedTitles.length === 0 ? (
-        <View style={styles.emptyContainer}>
-          <Ionicons name="gift-outline" size={48} color="#262626" />
-          <Text style={styles.emptyText}>Nothing listed in this section yet.</Text>
-          <Text style={styles.emptySubtext}>Mark titles in your collection "For Sale" or "For Trade" to list them here!</Text>
+      ) : viewMode === 'feed' ? (
+        filteredListings.length === 0 ? (
+          <View style={styles.emptyState}>
+            <Ionicons name="pricetag-outline" size={38} color="#404040" />
+            <Text style={styles.emptyTitle}>
+              {typeFilter === 'mine' ? 'NO LISTINGS YET' : 'THE BIN IS EMPTY'}
+            </Text>
+            <Text style={styles.emptySubtitle}>
+              Post a tape or disc for sale with your eBay, Mercari, Vinted, or Whatnot link — completely separate from your personal collection.
+            </Text>
+            <Pressable onPress={handleOpenCreate} style={[styles.postBtn, { marginTop: 14 }]}>
+              <Ionicons name="add-circle" size={15} color="#000" />
+              <Text style={styles.postBtnText}>POST FIRST LISTING</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <FlatList
+            key={`feed-${numColumns}`}
+            data={filteredListings}
+            keyExtractor={(item) => item.id}
+            numColumns={numColumns}
+            scrollEnabled={scrollEnabled}
+            renderItem={renderFeedCard}
+            columnWrapperStyle={styles.feedGridRow}
+            contentContainerStyle={styles.listContent}
+            refreshControl={
+              <RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor="#f59e0b" />
+            }
+          />
+        )
+      ) : groupedTitles.length === 0 ? (
+        <View style={styles.emptyState}>
+          <Ionicons name="film-outline" size={38} color="#404040" />
+          <Text style={styles.emptyTitle}>NO MATCHING TITLES</Text>
+          <Text style={styles.emptySubtitle}>Try clearing your filters or post a new listing.</Text>
         </View>
       ) : (
         <FlatList
-          data={filteredGroupedTitles}
-          keyExtractor={item => item.id}
-          renderItem={renderTitleCard}
-          contentContainerStyle={styles.listContent}
+          key="by-title"
+          data={groupedTitles}
+          keyExtractor={(item) => item.id}
           scrollEnabled={scrollEnabled}
+          renderItem={renderGroupCard}
+          contentContainerStyle={styles.listContent}
           refreshControl={
-            scrollEnabled ? (
-              <RefreshControl
-                refreshing={isRefetching}
-                onRefresh={refetch}
-                tintColor="#f59e0b"
-              />
-            ) : undefined
+            <RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor="#f59e0b" />
           }
         />
       )}
 
-      {/* ─── DEDICATED TITLE LANDING MODAL ─── */}
-      <Modal
-        visible={!!selectedTitle}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setSelectedTitle(null)}
-      >
-        {selectedTitle && (
-          <View style={styles.modalRoot}>
-            {/* Glassmorphic overlay background */}
-            <BlurView intensity={40} tint="dark" style={StyleSheet.absoluteFillObject} />
-            
-            <View style={styles.modalContent}>
-              {/* Backdrop Header */}
-              <ImageBackground 
-                source={{ uri: selectedTitle.backdropPath ? `https://image.tmdb.org/t/p/w780${selectedTitle.backdropPath}` : 'https://images.unsplash.com/photo-1594909122845-11baa439b7bf?q=80&w=600' }}
-                style={styles.modalBackdrop}
-              >
-                <LinearGradient 
-                  colors={['rgba(0,0,0,0.1)', 'rgba(10,10,10,1)']}
-                  style={StyleSheet.absoluteFillObject}
-                />
-                <View style={styles.backdropHeader}>
-                  <Pressable 
-                    onPress={() => { playSound('click'); setSelectedTitle(null); }}
-                    style={styles.closeModalBtn}
-                  >
-                    <Ionicons name="close" size={20} color="#fff" />
-                  </Pressable>
-                </View>
-
-                {/* Title Info Header */}
-                <View style={styles.backdropFooter}>
-                  <Text style={styles.backdropTitle}>{selectedTitle.title}</Text>
-                  <Text style={styles.backdropYear}>{selectedTitle.releaseYear} • {selectedTitle.genres.join(' / ')}</Text>
-                </View>
-              </ImageBackground>
-
-              {/* Scrollable details */}
-              <ScrollView contentContainerStyle={styles.modalScroll}>
-                {/* Synopsis */}
-                <View style={styles.synopsisSection}>
-                  <Text style={styles.sectionHeader}>SYNOPSIS</Text>
-                  {synopsisLoading ? (
-                    <ActivityIndicator size="small" color="#f59e0b" style={{ padding: 12 }} />
-                  ) : (
-                    <Text style={styles.synopsisText}>{synopsis}</Text>
-                  )}
-                </View>
-
-                {/* Copies list */}
-                <View style={styles.copiesSection}>
-                  <Text style={styles.sectionHeader}>COMMUNITY COPIES AVAILABLE ({selectedTitle.listings.length})</Text>
-                  
-                  {selectedTitle.listings.map((item) => {
-                    const isOwner = item.user_id === currentUserId;
-                    const formatBg = FORMAT_COLORS[item.format] || '#737373';
-                    
-                    return (
-                      <View key={item.id} style={styles.copyRow}>
-                        <View style={styles.copyHeader}>
-                          {/* Format & Edition info */}
-                          <View style={styles.copyMeta}>
-                            <View style={[styles.formatLabelBadge, { backgroundColor: formatBg }]}>
-                              <Text style={styles.formatLabelText}>{item.format.toUpperCase()}</Text>
-                            </View>
-                            <Text style={styles.editionText} numberOfLines={1}>
-                              {item.edition || 'Standard Edition'}
-                            </Text>
-                          </View>
-
-                          {/* Price / Trade Label */}
-                          <View style={styles.copyPriceRow}>
-                            {item.for_sale && item.price !== null && (
-                              <Text style={styles.copyPriceVal}>${item.price.toFixed(2)}</Text>
-                            )}
-                            {item.for_trade && (
-                              <View style={styles.tradeBadgeMini}>
-                                <Text style={styles.tradeBadgeMiniText}>TRADE</Text>
-                              </View>
-                            )}
-                          </View>
-                        </View>
-
-                        {/* Copy specific details / Condition */}
-                        {item.condition && (
-                          <View style={styles.copyDetailsRow}>
-                            <Text style={styles.copyDetailsLabel}>Condition: </Text>
-                            <Text style={styles.copyDetailsVal}>{item.condition}</Text>
-                          </View>
-                        )}
-
-                        {/* User custom description/notes */}
-                        {item.notes && (
-                          <View style={styles.copyDescBox}>
-                            <Text style={styles.copyDescText}>{item.notes}</Text>
-                          </View>
-                        )}
-
-                        {/* Seller profile & message action */}
-                        <View style={styles.copyFooter}>
-                          <Pressable 
-                            onPress={() => {
-                              setSelectedTitle(null);
-                              router.push(`/profile/${item.user_id}`);
-                            }}
-                            style={styles.sellerRow}
-                          >
-                            <View style={styles.sellerAvatar}>
-                              {item.profiles?.avatar_url ? (
-                                <Image source={{ uri: item.profiles.avatar_url }} style={styles.sellerAvatarImg} />
-                              ) : (
-                                <Ionicons name="person-circle" size={14} color="#737373" />
-                              )}
-                            </View>
-                            <Text style={styles.sellerNameText}>@{item.profiles?.username || 'member'}</Text>
-                          </Pressable>
-
-                          {isOwner ? (
-                            <Pressable
-                              onPress={() => {
-                                playSound('click');
-                                setSelectedTitle(null);
-                                const targetType = item.movies ? 'movie' : 'show';
-                                const targetId = item.movie_id || item.show_id;
-                                router.push(`/(tabs)/${targetType}/${targetId}?from=swap`);
-                              }}
-                              style={styles.copyEditBtn}
-                            >
-                              <Text style={styles.copyEditBtnText}>EDIT LISTING</Text>
-                            </Pressable>
-                          ) : (
-                            <Pressable
-                              onPress={() => handleContactSeller(item)}
-                              style={styles.copyMessageBtn}
-                            >
-                              <Ionicons name="chatbubble-ellipses" size={10} color="#000" />
-                              <Text style={styles.copyMessageBtnText}>CONTACT SELLER</Text>
-                            </Pressable>
-                          )}
-                        </View>
-                      </View>
-                    );
-                  })}
-                </View>
-              </ScrollView>
-            </View>
-          </View>
-        )}
-      </Modal>
+      {/* Modals */}
+      <CreateListingModal
+        visible={createModalVisible}
+        onClose={() => {
+          setCreateModalVisible(false);
+          setEditingListing(null);
+        }}
+        userId={currentUserId}
+        initialListing={editingListing}
+      />
+      {renderListingModal()}
+      {renderGroupModal()}
     </View>
   );
 }
@@ -597,174 +1135,436 @@ export function SwapMeetView({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#000000',
+    paddingHorizontal: 14,
+    paddingTop: 8,
+    paddingBottom: 24,
   },
-  filterSection: {
-    padding: 12,
-    backgroundColor: '#050505',
-    borderBottomWidth: 1,
-    borderColor: '#171717',
-  },
-  searchBar: {
+  topHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#171717',
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
+    justifyContent: 'space-between',
+    marginBottom: 12,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: '#111',
     borderWidth: 1,
     borderColor: '#262626',
-    marginBottom: 10,
   },
-  searchInput: {
-    flex: 1,
-    color: '#ffffff',
+  hubTitle: {
+    color: '#f59e0b',
     fontFamily: 'SpaceMono',
-    fontSize: 11,
-    padding: 0,
+    fontSize: 14,
+    fontWeight: 'bold',
+    letterSpacing: 1.5,
   },
-  quickFilterRow: {
+  hubSubtitle: {
+    color: '#737373',
+    fontFamily: 'SpaceMono',
+    fontSize: 8,
+    marginTop: 3,
+  },
+  postBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#f59e0b',
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 8,
+  },
+  postBtnText: {
+    color: '#000',
+    fontFamily: 'SpaceMono',
+    fontSize: 10,
+    fontWeight: 'bold',
+  },
+  searchControlsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    marginBottom: 10,
   },
-  btnGroup: {
+  searchBar: {
+    flex: 1,
     flexDirection: 'row',
-    backgroundColor: '#171717',
-    borderRadius: 6,
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#141414',
     borderWidth: 1,
     borderColor: '#262626',
-    overflow: 'hidden',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    height: 38,
   },
-  filterBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 5,
+  searchInput: {
+    flex: 1,
+    color: '#fff',
+    fontFamily: 'SpaceMono',
+    fontSize: 11,
+  },
+  viewToggle: {
+    flexDirection: 'row',
+    backgroundColor: '#141414',
+    borderWidth: 1,
+    borderColor: '#262626',
+    borderRadius: 8,
+    padding: 2,
+    height: 38,
     alignItems: 'center',
-    justifyContent: 'center',
   },
-  activeFilterBtn: {
+  viewToggleBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  viewToggleBtnActive: {
     backgroundColor: '#f59e0b',
   },
-  filterBtnText: {
+  viewToggleText: {
+    color: '#737373',
     fontFamily: 'SpaceMono',
-    fontSize: 8,
+    fontSize: 9,
     fontWeight: 'bold',
-    color: '#a3a3a3',
   },
-  activeFilterBtnText: {
-    color: '#000000',
+  viewToggleTextActive: {
+    color: '#000',
   },
-  formatScroll: {
+  filterStrip: {
     flexDirection: 'row',
-    marginLeft: 4,
+    alignItems: 'center',
+    gap: 6,
+    paddingBottom: 8,
   },
-  chip: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+  filterDivider: {
+    width: 1,
+    height: 16,
+    backgroundColor: '#262626',
+    marginHorizontal: 4,
+  },
+  filterPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: 6,
-    backgroundColor: '#171717',
+    backgroundColor: '#141414',
     borderWidth: 1,
     borderColor: '#262626',
-    marginRight: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
-  activeChip: {
+  filterPillActive: {
+    backgroundColor: '#f59e0b',
     borderColor: '#f59e0b',
-    backgroundColor: 'rgba(245, 158, 11, 0.05)',
   },
-  chipText: {
+  filterPillText: {
+    color: '#a3a3a3',
+    fontFamily: 'SpaceMono',
+    fontSize: 9,
+    fontWeight: 'bold',
+  },
+  filterPillTextActive: {
+    color: '#000',
+  },
+  formatFilterChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: '#111',
+    borderWidth: 1,
+    borderColor: '#262626',
+  },
+  formatFilterText: {
+    color: '#737373',
     fontFamily: 'SpaceMono',
     fontSize: 8,
     fontWeight: 'bold',
-    color: '#737373',
-  },
-  activeChipText: {
-    color: '#f59e0b',
   },
   listContent: {
-    padding: 12,
-    paddingBottom: 160,
+    paddingTop: 6,
+    paddingBottom: 40,
   },
-  cardContainer: {
-    flexDirection: 'row',
-    backgroundColor: '#0a0a0a',
-    borderRadius: 8,
+  feedGridRow: {
+    gap: 10,
+    marginBottom: 10,
+  },
+  feedCard: {
+    backgroundColor: '#121212',
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#171717',
-    padding: 10,
-    marginBottom: 12,
-  },
-  posterContainer: {
-    width: 60,
-    height: 90,
-    borderRadius: 4,
+    borderColor: '#242424',
     overflow: 'hidden',
-    backgroundColor: '#171717',
   },
-  poster: {
+  feedCardMobile: {
+    flex: 1,
+    maxWidth: '49%',
+  },
+  feedCardDesktop: {
+    flex: 1,
+    maxWidth: '24.2%',
+  },
+  feedImageBox: {
+    position: 'relative',
+    width: '100%',
+    aspectRatio: 3 / 4,
+    backgroundColor: '#1a1a1a',
+  },
+  feedImage: {
     width: '100%',
     height: '100%',
-    resizeMode: 'cover',
   },
   placeholderPoster: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    backgroundColor: '#171717',
+    gap: 4,
   },
-  detailsContainer: {
+  placeholderText: {
+    color: '#525252',
+    fontFamily: 'SpaceMono',
+    fontSize: 9,
+    fontWeight: 'bold',
+  },
+  cardTopBadges: {
+    position: 'absolute',
+    top: 6,
+    left: 6,
+    flexDirection: 'row',
+    gap: 4,
+  },
+  cardBottomBadges: {
+    position: 'absolute',
+    bottom: 6,
+    right: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  soldOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  soldOverlayText: {
+    color: '#ef4444',
+    fontFamily: 'SpaceMono',
+    fontSize: 14,
+    fontWeight: 'bold',
+    letterSpacing: 2,
+    borderWidth: 2,
+    borderColor: '#ef4444',
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 4,
+    backgroundColor: 'rgba(0,0,0,0.75)',
+  },
+  pricePill: {
+    backgroundColor: 'rgba(0,0,0,0.85)',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 5,
+    borderWidth: 1,
+    borderColor: '#10b98166',
+  },
+  pricePillText: {
+    color: '#10b981',
+    fontFamily: 'SpaceMono',
+    fontSize: 11,
+    fontWeight: 'bold',
+  },
+  formatChip: {
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  formatChipText: {
+    color: '#000',
+    fontFamily: 'SpaceMono',
+    fontSize: 8,
+    fontWeight: 'bold',
+  },
+  lotChip: {
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    borderRadius: 4,
+    backgroundColor: '#f59e0b',
+  },
+  lotChipText: {
+    color: '#000',
+    fontFamily: 'SpaceMono',
+    fontSize: 8,
+    fontWeight: 'bold',
+  },
+  soldChip: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+    backgroundColor: 'rgba(239, 68, 68, 0.2)',
+    borderWidth: 1,
+    borderColor: '#ef4444',
+  },
+  soldChipText: {
+    color: '#f87171',
+    fontFamily: 'SpaceMono',
+    fontSize: 8,
+    fontWeight: 'bold',
+  },
+  tradeBadgeSmall: {
+    backgroundColor: '#2563eb',
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  tradeBadgeTextSmall: {
+    color: '#fff',
+    fontFamily: 'SpaceMono',
+    fontSize: 8,
+    fontWeight: 'bold',
+  },
+  feedCardBody: {
+    padding: 9,
+    gap: 5,
+  },
+  feedCardTitle: {
+    color: '#fff',
+    fontFamily: 'SpaceMono',
+    fontSize: 11,
+    fontWeight: 'bold',
+    lineHeight: 15,
+  },
+  feedMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  feedConditionText: {
+    color: '#737373',
+    fontFamily: 'SpaceMono',
+    fontSize: 9,
+  },
+  feedLotPreview: {
+    color: '#f59e0b',
+    fontFamily: 'SpaceMono',
+    fontSize: 8,
+    opacity: 0.9,
+  },
+  feedCardFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 2,
+    gap: 6,
+  },
+  sellerMiniRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
     flex: 1,
-    marginLeft: 12,
+  },
+  sellerMiniAvatar: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+  },
+  sellerMiniAvatarEmpty: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: '#262626',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sellerMiniName: {
+    color: '#a3a3a3',
+    fontFamily: 'SpaceMono',
+    fontSize: 8,
+    flexShrink: 1,
+  },
+  platformBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+    borderWidth: 1,
+  },
+  platformBadgeText: {
+    fontFamily: 'SpaceMono',
+    fontSize: 7,
+    fontWeight: 'bold',
+  },
+  cardOwnerBar: {
+    flexDirection: 'row',
+    gap: 5,
+    marginTop: 6,
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderTopColor: '#222',
+  },
+  cardOwnerBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3,
+    paddingVertical: 5,
+    borderRadius: 5,
+    backgroundColor: '#1a1a1a',
+    borderWidth: 1,
+    borderColor: '#2a2a2a',
+  },
+  cardOwnerBtnText: {
+    fontFamily: 'SpaceMono',
+    fontSize: 8,
+    fontWeight: 'bold',
+  },
+  groupCard: {
+    flexDirection: 'row',
+    backgroundColor: '#121212',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#242424',
+    padding: 10,
+    marginBottom: 10,
+    gap: 12,
+  },
+  groupPosterBox: {
+    width: 64,
+    height: 96,
+    borderRadius: 8,
+    overflow: 'hidden',
+    backgroundColor: '#1a1a1a',
+  },
+  groupPoster: {
+    width: '100%',
+    height: '100%',
+  },
+  groupDetails: {
+    flex: 1,
     justifyContent: 'space-between',
   },
   titleRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    flexWrap: 'wrap',
+    alignItems: 'baseline',
+    gap: 6,
   },
-  cardTitle: {
+  groupTitle: {
+    color: '#fff',
     fontFamily: 'SpaceMono',
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: 'bold',
-    color: '#ffffff',
     flexShrink: 1,
   },
   yearText: {
+    color: '#737373',
     fontFamily: 'SpaceMono',
     fontSize: 10,
-    color: '#525252',
-  },
-  genreList: {
-    fontFamily: 'SpaceMono',
-    fontSize: 8,
-    color: '#737373',
-    marginTop: 1,
   },
   formatRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 4,
+    gap: 5,
     marginTop: 6,
   },
-  formatChip: {
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    borderRadius: 2,
-  },
-  formatChipText: {
-    color: '#000000',
-    fontFamily: 'SpaceMono',
-    fontSize: 6,
-    fontWeight: 'bold',
-  },
-  cardFooter: {
+  groupFooter: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    borderTopWidth: 1,
-    borderColor: '#171717',
-    paddingTop: 6,
     marginTop: 8,
   },
   listingsCountRow: {
@@ -773,9 +1573,9 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   listingsCountText: {
-    fontFamily: 'SpaceMono',
-    fontSize: 8,
     color: '#737373',
+    fontFamily: 'SpaceMono',
+    fontSize: 9,
   },
   priceContainer: {
     flexDirection: 'row',
@@ -783,279 +1583,337 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   minPriceText: {
-    color: '#ef4444',
-    fontFamily: 'SpaceMono',
-    fontSize: 9,
-    fontWeight: 'bold',
-  },
-  tradeBadgeSmall: {
-    backgroundColor: 'rgba(16, 185, 129, 0.1)',
-    borderColor: 'rgba(16, 185, 129, 0.3)',
-    borderWidth: 1,
-    borderRadius: 3,
-    paddingHorizontal: 4,
-    paddingVertical: 1,
-  },
-  tradeBadgeTextSmall: {
     color: '#10b981',
-    fontFamily: 'SpaceMono',
-    fontSize: 6,
-    fontWeight: 'bold',
-  },
-  loadingContainer: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 12,
-  },
-  loadingText: {
-    fontFamily: 'SpaceMono',
-    fontSize: 11,
-    color: '#737373',
-  },
-  emptyContainer: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 32,
-    gap: 8,
-  },
-  emptyText: {
     fontFamily: 'SpaceMono',
     fontSize: 12,
     fontWeight: 'bold',
-    color: '#a3a3a3',
-    textAlign: 'center',
   },
-  emptySubtext: {
+  emptyState: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 48,
+    paddingHorizontal: 24,
+    backgroundColor: '#111',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: '#262626',
+    marginTop: 8,
+  },
+  emptyTitle: {
+    color: '#fff',
     fontFamily: 'SpaceMono',
-    fontSize: 9,
-    color: '#525252',
+    fontSize: 12,
+    fontWeight: 'bold',
+    marginTop: 10,
+  },
+  emptySubtitle: {
+    color: '#737373',
+    fontFamily: 'SpaceMono',
+    fontSize: 10,
     textAlign: 'center',
-    lineHeight: 14,
+    marginTop: 6,
+    lineHeight: 15,
+    maxWidth: 360,
   },
-  modalRoot: {
+  modalOverlay: {
     flex: 1,
-    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0,0,0,0.85)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 14,
   },
-  modalContent: {
-    backgroundColor: '#0a0a0a',
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    height: '90%',
-    overflow: 'hidden',
+  modalCard: {
+    width: '100%',
+    maxWidth: 520,
+    maxHeight: '90%',
+    backgroundColor: '#0f0f0f',
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: '#262626',
+    overflow: 'hidden',
   },
-  modalBackdrop: {
-    width: '100%',
-    height: 160,
+  modalTopBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    padding: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    backgroundColor: '#161616',
+    borderBottomWidth: 1,
+    borderBottomColor: '#262626',
   },
-  backdropHeader: {
-    alignItems: 'flex-end',
-  },
-  closeModalBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: 'rgba(0,0,0,0.5)',
+  closeBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#262626',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  backdropFooter: {
-    marginTop: 'auto',
-  },
-  backdropTitle: {
-    fontFamily: 'SpaceMono',
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#fff',
-  },
-  backdropYear: {
-    fontFamily: 'SpaceMono',
-    fontSize: 9,
-    color: '#a3a3a3',
-    marginTop: 2,
-  },
-  modalScroll: {
-    padding: 16,
-    paddingBottom: 80,
-  },
-  synopsisSection: {
-    marginBottom: 20,
-  },
-  sectionHeader: {
-    fontFamily: 'SpaceMono',
-    fontSize: 9,
-    fontWeight: 'bold',
-    color: '#f59e0b',
-    letterSpacing: 1.5,
-    marginBottom: 6,
-  },
-  synopsisText: {
-    fontFamily: 'SpaceMono',
-    fontSize: 10,
-    color: '#a3a3a3',
-    lineHeight: 14,
-  },
-  copiesSection: {
-    marginBottom: 20,
-  },
-  copyRow: {
-    backgroundColor: '#111',
-    borderRadius: 8,
+  detailPhoto: {
+    width: 190,
+    height: 250,
+    borderRadius: 10,
+    backgroundColor: '#1a1a1a',
     borderWidth: 1,
-    borderColor: '#222',
-    padding: 12,
-    marginBottom: 12,
+    borderColor: '#262626',
   },
-  copyHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  copyMeta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    flex: 1,
-  },
-  formatLabelBadge: {
-    paddingHorizontal: 5,
-    paddingVertical: 2,
-    borderRadius: 2,
-  },
-  formatLabelText: {
-    color: '#000000',
-    fontFamily: 'SpaceMono',
-    fontSize: 7,
-    fontWeight: 'bold',
-  },
-  editionText: {
-    fontFamily: 'SpaceMono',
-    fontSize: 10,
+  detailTitle: {
     color: '#fff',
+    fontFamily: 'SpaceMono',
+    fontSize: 16,
     fontWeight: 'bold',
-    flexShrink: 1,
+    lineHeight: 22,
   },
-  copyPriceRow: {
+  detailBadgesRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 8,
   },
-  copyPriceVal: {
-    color: '#ef4444',
+  detailPrice: {
+    color: '#10b981',
+    fontFamily: 'SpaceMono',
+    fontSize: 20,
+    fontWeight: 'bold',
+  },
+  tradeBadgeLarge: {
+    backgroundColor: 'rgba(37, 99, 235, 0.2)',
+    borderWidth: 1,
+    borderColor: '#3b82f6',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 5,
+  },
+  tradeBadgeTextLarge: {
+    color: '#60a5fa',
+    fontFamily: 'SpaceMono',
+    fontSize: 9,
+    fontWeight: 'bold',
+  },
+  metaGrid: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 14,
+  },
+  metaItem: {
+    flex: 1,
+    backgroundColor: '#161616',
+    borderWidth: 1,
+    borderColor: '#262626',
+    borderRadius: 8,
+    padding: 10,
+  },
+  metaLabel: {
+    color: '#737373',
+    fontFamily: 'SpaceMono',
+    fontSize: 8,
+    fontWeight: 'bold',
+    letterSpacing: 1,
+    marginBottom: 4,
+  },
+  metaValue: {
+    color: '#fff',
     fontFamily: 'SpaceMono',
     fontSize: 11,
     fontWeight: 'bold',
   },
-  tradeBadgeMini: {
-    backgroundColor: 'rgba(16, 185, 129, 0.1)',
-    borderColor: 'rgba(16, 185, 129, 0.3)',
+  descriptionBox: {
+    marginTop: 12,
+    backgroundColor: '#161616',
     borderWidth: 1,
-    borderRadius: 3,
-    paddingHorizontal: 4,
-    paddingVertical: 1,
+    borderColor: '#262626',
+    borderRadius: 8,
+    padding: 12,
   },
-  tradeBadgeMiniText: {
-    color: '#10b981',
-    fontFamily: 'SpaceMono',
-    fontSize: 7,
-    fontWeight: 'bold',
-  },
-  copyDetailsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 6,
-  },
-  copyDetailsLabel: {
-    fontFamily: 'SpaceMono',
-    fontSize: 8,
-    color: '#525252',
-  },
-  copyDetailsVal: {
-    fontFamily: 'SpaceMono',
-    fontSize: 8,
-    color: '#f59e0b',
-  },
-  copyDescBox: {
-    backgroundColor: '#0a0a0a',
-    borderRadius: 4,
+  lotTitlesBox: {
+    marginTop: 12,
+    backgroundColor: '#161616',
     borderWidth: 1,
-    borderColor: '#1f1f1f',
-    padding: 8,
-    marginTop: 8,
+    borderColor: '#f59e0b33',
+    borderRadius: 8,
+    padding: 12,
   },
-  copyDescText: {
+  lotTitlesWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 4,
+  },
+  lotTitleBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#1f1f1f',
+    borderWidth: 1,
+    borderColor: '#333',
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 6,
+  },
+  lotTitleBadgeText: {
+    color: '#e5e5e5',
     fontFamily: 'SpaceMono',
-    fontSize: 9,
-    color: '#737373',
-    lineHeight: 12,
+    fontSize: 10,
   },
-  copyFooter: {
+  descriptionText: {
+    color: '#d4d4d4',
+    fontFamily: 'SpaceMono',
+    fontSize: 11,
+    lineHeight: 17,
+  },
+  sellerCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 10,
-    borderTopWidth: 1,
-    borderColor: '#1a1a1a',
-    paddingTop: 8,
-  },
-  sellerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flex: 1,
-    marginRight: 8,
+    gap: 10,
+    marginTop: 14,
+    padding: 10,
+    borderRadius: 10,
+    backgroundColor: '#161616',
+    borderWidth: 1,
+    borderColor: '#262626',
   },
   sellerAvatar: {
-    width: 14,
-    height: 14,
-    borderRadius: 7,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+  },
+  sellerAvatarEmpty: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     backgroundColor: '#262626',
-    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 4,
   },
-  sellerAvatarImg: {
-    width: '100%',
-    height: '100%',
-  },
-  sellerNameText: {
+  sellerName: {
+    color: '#fff',
     fontFamily: 'SpaceMono',
-    fontSize: 8,
-    color: '#a3a3a3',
+    fontSize: 12,
     fontWeight: 'bold',
   },
-  copyMessageBtn: {
+  sellerDate: {
+    color: '#737373',
+    fontFamily: 'SpaceMono',
+    fontSize: 9,
+    marginTop: 2,
+  },
+  viewProfileLink: {
+    color: '#f59e0b',
+    fontFamily: 'SpaceMono',
+    fontSize: 9,
+    fontWeight: 'bold',
+  },
+  buyExternalBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    justifyContent: 'center',
+    gap: 8,
     backgroundColor: '#f59e0b',
-    borderRadius: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingVertical: 13,
+    borderRadius: 10,
   },
-  copyMessageBtnText: {
+  buyExternalBtnText: {
+    color: '#000',
     fontFamily: 'SpaceMono',
-    fontSize: 8,
+    fontSize: 12,
     fontWeight: 'bold',
-    color: '#000000',
+    letterSpacing: 1,
   },
-  copyEditBtn: {
-    backgroundColor: '#262626',
-    borderRadius: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+  offAppNote: {
+    color: '#737373',
+    fontFamily: 'SpaceMono',
+    fontSize: 9,
+    textAlign: 'center',
+    marginTop: 6,
+    lineHeight: 13,
+  },
+  messageSellerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 10,
+    paddingVertical: 12,
+    borderRadius: 10,
+    backgroundColor: 'rgba(245, 158, 11, 0.1)',
     borderWidth: 1,
-    borderColor: '#404040',
+    borderColor: 'rgba(245, 158, 11, 0.4)',
   },
-  copyEditBtnText: {
+  messageSellerBtnText: {
+    color: '#f59e0b',
+    fontFamily: 'SpaceMono',
+    fontSize: 11,
+    fontWeight: 'bold',
+  },
+  ownerActionsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 16,
+  },
+  ownerActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 10,
+    borderRadius: 8,
+    backgroundColor: '#171717',
+    borderWidth: 1,
+    borderColor: '#333',
+  },
+  ownerActionText: {
+    color: '#f59e0b',
+    fontFamily: 'SpaceMono',
+    fontSize: 9,
+    fontWeight: 'bold',
+  },
+  groupModalTitle: {
+    color: '#fff',
+    fontFamily: 'SpaceMono',
+    fontSize: 13,
+    fontWeight: 'bold',
+  },
+  groupModalSub: {
+    color: '#f59e0b',
     fontFamily: 'SpaceMono',
     fontSize: 8,
+    marginTop: 2,
+  },
+  groupListingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 10,
+    borderRadius: 10,
+    backgroundColor: '#161616',
+    borderWidth: 1,
+    borderColor: '#262626',
+  },
+  groupListingThumb: {
+    width: 46,
+    height: 64,
+    borderRadius: 6,
+    backgroundColor: '#1f1f1f',
+  },
+  groupListingCond: {
     color: '#a3a3a3',
-    fontWeight: 'bold',
+    fontFamily: 'SpaceMono',
+    fontSize: 9,
+  },
+  groupListingEdition: {
+    color: '#d4d4d4',
+    fontFamily: 'SpaceMono',
+    fontSize: 10,
+    marginTop: 3,
+  },
+  groupListingSeller: {
+    color: '#737373',
+    fontFamily: 'SpaceMono',
+    fontSize: 9,
+    marginTop: 3,
   },
 });
