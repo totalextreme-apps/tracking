@@ -121,6 +121,19 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
+        name="swap-meet"
+        options={{
+          headerShown: false,
+          title: 'Swap Meet',
+          tabBarIcon: ({ color }) => <TabBarIcon name="tags" color={color} />,
+        }}
+        listeners={{
+          tabPress: () => {
+            playSound('click');
+          },
+        }}
+      />
+      <Tabs.Screen
         name="community"
         options={{
           headerShown: false,

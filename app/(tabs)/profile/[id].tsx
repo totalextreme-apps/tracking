@@ -20,6 +20,7 @@ import { getCustomLists, getGenres, getStackMeta, getStacks, getItemCustomTitle,
 import { CommunityHeaderNav } from '@/components/CommunityHeaderNav';
 import { DesktopContainer } from '@/components/DesktopContainer';
 import { CreateListingModal } from '@/components/CreateListingModal';
+import { UserSwapMeetCarousel } from '@/components/UserSwapMeetCarousel';
 import { useDeleteMarketplaceListing, useMarketplaceListings, useUpdateMarketplaceListing } from '@/hooks/useMarketplace';
 import { formatListingPrice, getListingPrimaryImage, PLATFORM_META, type MarketplaceListing } from '@/lib/marketplace';
 import { usePersistedState } from '@/hooks/usePersistedState';
@@ -734,7 +735,14 @@ export default function UserProfileScreen() {
           </View>
         )}
 
-        <View className="border-b border-neutral-800 mt-8 mb-4">
+        {/* User's Swap Meet Carousel */}
+        <UserSwapMeetCarousel
+          userId={id}
+          username={profile?.username}
+          isOwnProfile={isOwnProfile}
+        />
+
+        <View className="border-b border-neutral-800 mt-4 mb-4">
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16 }}>
             <Pressable onPress={() => setActiveTab('on-display')} className={`px-4 py-3 items-center justify-center border-b-2 ${activeTab === 'on-display' ? 'border-amber-500' : 'border-transparent'}`}>
               <Text adjustsFontSizeToFit numberOfLines={1} className={`font-mono text-[10px] text-center font-bold ${activeTab === 'on-display' ? 'text-amber-500' : 'text-neutral-500'}`}>ON DISPLAY</Text>

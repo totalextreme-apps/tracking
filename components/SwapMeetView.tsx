@@ -57,10 +57,16 @@ export function SwapMeetView({
   selectedSwapTitleKey,
   setSelectedSwapTitleKey,
   scrollEnabled = true,
+  sellerId = null,
+  sellerName = null,
+  onClearSeller,
 }: {
   selectedSwapTitleKey?: string | null;
   setSelectedSwapTitleKey?: (key: string | null) => void;
   scrollEnabled?: boolean;
+  sellerId?: string | null;
+  sellerName?: string | null;
+  onClearSeller?: () => void;
 }) {
   const router = useRouter();
   const { width: windowWidth } = useWindowDimensions();
@@ -81,6 +87,14 @@ export function SwapMeetView({
   const [selectedListing, setSelectedListing] = useState<MarketplaceListing | null>(null);
   const [selectedGroup, setSelectedGroup] = useState<GroupedMarketplaceTitle | null>(null);
 
+  const [activeSellerId, setActiveSellerId] = useState<string | null>(sellerId);
+  const [activeSellerName, setActiveSellerName] = useState<string | null>(sellerName);
+
+  useEffect(() => {
+    setActiveSellerId(sellerId ?? null);
+    setActiveSellerName(sellerName ?? null);
+  }, [sellerId, sellerName]);
+
   // Include sold items when viewing "MY LISTINGS" so sellers can relist or clean up
   const {
     data: listings = [],
@@ -88,6 +102,7 @@ export function SwapMeetView({
     isRefetching,
     refetch,
   } = useMarketplaceListings({
+    userId: activeSellerId || undefined,
     includeSold: typeFilter === 'mine',
   });
 
@@ -97,6 +112,10 @@ export function SwapMeetView({
   const filteredListings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const matched = listings.filter((item) => {
+      if (activeSellerId && item.user_id !== activeSellerId) {
+        return false;
+      }
+
       if (typeFilter === 'mine') {
         if (!currentUserId || item.user_id !== currentUserId) return false;
       } else {
@@ -154,7 +173,7 @@ export function SwapMeetView({
       }
       return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
     });
-  }, [listings, searchQuery, typeFilter, categoryFilter, formatFilter, platformFilter, sortBy, currentUserId]);
+  }, [listings, searchQuery, typeFilter, categoryFilter, formatFilter, platformFilter, sortBy, currentUserId, activeSellerId]);
 
   const groupedTitles = useMemo<GroupedMarketplaceTitle[]>(() => {
     const map: Record<string, GroupedMarketplaceTitle> = {};
@@ -1145,6 +1164,34 @@ export function SwapMeetView({
         })}
       </ScrollView>
 
+      {/* Active Seller Filter Banner */}
+      {activeSellerId && (
+        <View style={styles.sellerFilterBanner}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+            <Ionicons name="person-circle" size={18} color="#f59e0b" />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.sellerFilterTitle} numberOfLines={1}>
+                @{activeSellerName || listings[0]?.profiles?.username || 'member'}&apos;S SWAP MEET
+              </Text>
+              <Text style={styles.sellerFilterSub}>
+                SHOWING {filteredListings.length} AVAILABLE {filteredListings.length === 1 ? 'LISTING' : 'LISTINGS'}
+              </Text>
+            </View>
+          </View>
+          <Pressable
+            onPress={() => {
+              playSound('click');
+              setActiveSellerId(null);
+              setActiveSellerName(null);
+              onClearSeller?.();
+            }}
+            style={styles.sellerFilterClearBtn}
+          >
+            <Text style={styles.sellerFilterClearText}>SHOW ALL</Text>
+          </Pressable>
+        </View>
+      )}
+
       {/* Sort Row */}
       <View style={styles.sortRow}>
         <Text style={styles.sortLabel}>SORT:</Text>
@@ -1543,18 +1590,24 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.75)',
   },
   pricePill: {
-    backgroundColor: 'rgba(0,0,0,0.85)',
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-    borderRadius: 5,
-    borderWidth: 1,
-    borderColor: '#10b98166',
+    backgroundColor: '#10b981',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 7,
+    borderWidth: 1.5,
+    borderColor: '#6ee7b7',
+    shadowColor: '#10b981',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.45,
+    shadowRadius: 6,
+    elevation: 4,
   },
   pricePillText: {
-    color: '#10b981',
+    color: '#000000',
     fontFamily: 'SpaceMono',
-    fontSize: 11,
-    fontWeight: 'bold',
+    fontSize: 15,
+    fontWeight: '900',
+    letterSpacing: 0.4,
   },
   formatChip: {
     paddingHorizontal: 5,
@@ -1775,10 +1828,15 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   minPriceText: {
-    color: '#10b981',
+    backgroundColor: '#10b981',
+    color: '#000000',
     fontFamily: 'SpaceMono',
-    fontSize: 12,
-    fontWeight: 'bold',
+    fontSize: 14,
+    fontWeight: '900',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    overflow: 'hidden',
   },
   emptyState: {
     alignItems: 'center',
@@ -1866,9 +1924,55 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
   detailPrice: {
-    color: '#10b981',
+    backgroundColor: '#10b981',
+    color: '#000000',
     fontFamily: 'SpaceMono',
-    fontSize: 20,
+    fontSize: 24,
+    fontWeight: '900',
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    borderRadius: 8,
+    overflow: 'hidden',
+    borderWidth: 1.5,
+    borderColor: '#6ee7b7',
+  },
+  sellerFilterBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginHorizontal: 16,
+    marginBottom: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: '#1c1508',
+    borderWidth: 1.5,
+    borderColor: '#f59e0b',
+    gap: 10,
+  },
+  sellerFilterTitle: {
+    color: '#f59e0b',
+    fontFamily: 'SpaceMono',
+    fontSize: 11,
+    fontWeight: 'bold',
+    letterSpacing: 0.8,
+  },
+  sellerFilterSub: {
+    color: '#a3a3a3',
+    fontFamily: 'SpaceMono',
+    fontSize: 8,
+    marginTop: 2,
+  },
+  sellerFilterClearBtn: {
+    backgroundColor: '#f59e0b',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  sellerFilterClearText: {
+    color: '#000',
+    fontFamily: 'SpaceMono',
+    fontSize: 9,
     fontWeight: 'bold',
   },
   tradeBadgeLarge: {

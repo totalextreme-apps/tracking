@@ -52,7 +52,7 @@ export function CommunityHeaderNav({ activeTab = 'activity', onTabChange, userId
       } else if (tabKey === 'board') {
         router.push({ pathname: '/community', params: { tab: 'board' } } as any);
       } else if (tabKey === 'swap') {
-        router.push({ pathname: '/community', params: { tab: 'swap' } } as any);
+        router.push('/swap-meet' as any);
       } else if (tabKey === 'inbox') {
         router.push({ pathname: '/community', params: { tab: 'inbox' } } as any);
       } else if (tabKey === 'alerts') {

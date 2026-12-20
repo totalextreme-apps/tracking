@@ -29,6 +29,7 @@ export function GlobalHeader() {
 
     const isHome = pathname === '/' || pathname === '/(tabs)' || pathname === '/index';
     const isLists = pathname.includes('/lists');
+    const isSwapMeet = pathname.includes('/swap-meet');
     const isCommunity = pathname.includes('/community');
     const isSettings = pathname.includes('/settings');
     const isAbout = pathname.includes('/about');
@@ -47,6 +48,7 @@ export function GlobalHeader() {
         if (isDeveloper) return "The Developer";
         if (isAdd) return "Add Movie";
         if (isLists) return "Curated Stacks";
+        if (isSwapMeet) return "Swap Meet";
         if (isCreateList) return "Create List";
         if (isStackView) return "Curated Stack";
         if (isMovieDetail) return "Movie Details";
@@ -64,6 +66,7 @@ export function GlobalHeader() {
     const navItems = [
         { label: 'MY STACKS', path: '/', active: isHome, icon: 'film' },
         { label: 'CURATED', path: '/lists', active: isLists, icon: 'list-ul' },
+        { label: 'SWAP MEET', path: '/swap-meet', active: isSwapMeet, icon: 'tags' },
         { label: 'COMMUNITY', path: '/community', active: isCommunity, icon: 'users', badge: unreadCount },
         { label: profile?.username?.toUpperCase() || 'PROFILE', path: '/settings', active: isSettings, icon: 'user' },
     ];

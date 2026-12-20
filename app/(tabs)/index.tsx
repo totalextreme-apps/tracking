@@ -19,6 +19,7 @@ import { RouletteModal } from '@/components/RouletteModal';
 import { ShareModal } from '@/components/ShareModal';
 import { WatchLogModal } from '@/components/WatchLogModal';
 import { TipsAndTricksModal } from '@/components/TipsAndTricksModal';
+import { UserSwapMeetCarousel } from '@/components/UserSwapMeetCarousel';
 import { DesktopContainer } from '@/components/DesktopContainer';
 import { useResponsiveColumns } from '@/hooks/useResponsiveColumns';
 import { useAuth } from '@/context/AuthContext';
@@ -849,6 +850,14 @@ export default function HomeScreen() {
                 </Pressable>
               </View>
             </View>
+          )}
+
+          {/* SWAP MEET LISTINGS CAROUSEL (OWNED COLLECTION PAGE) */}
+          {!thriftMode && !isGuest && userId && (
+            <UserSwapMeetCarousel
+              userId={userId}
+              isOwnProfile
+            />
           )}
 
           {/* ON DISPLAY SECTION (OWNED) - ONLY IN STACKS MODE */}
