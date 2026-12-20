@@ -71,8 +71,10 @@ export function SwapMeetView({
   const [viewMode, setViewMode] = useState<'feed' | 'by-title'>('feed');
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | 'sale' | 'trade' | 'mine'>('all');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | 'movie' | 'tv' | 'lot'>('all');
   const [formatFilter, setFormatFilter] = useState<string>('ALL');
   const [platformFilter, setPlatformFilter] = useState<'ALL' | TrustedMarketplacePlatform>('ALL');
+  const [sortBy, setSortBy] = useState<'newest' | 'price_asc' | 'price_desc' | 'title'>('newest');
 
   const [createModalVisible, setCreateModalVisible] = useState(false);
   const [editingListing, setEditingListing] = useState<MarketplaceListing | null>(null);
@@ -94,13 +96,17 @@ export function SwapMeetView({
 
   const filteredListings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return listings.filter((item) => {
+    const matched = listings.filter((item) => {
       if (typeFilter === 'mine') {
         if (!currentUserId || item.user_id !== currentUserId) return false;
       } else {
         if (item.status !== 'active') return false;
         if (typeFilter === 'sale' && !item.for_sale) return false;
         if (typeFilter === 'trade' && !item.for_trade) return false;
+      }
+
+      if (categoryFilter !== 'all' && item.media_type !== categoryFilter) {
+        return false;
       }
 
       if (formatFilter !== 'ALL' && item.format.toLowerCase() !== formatFilter.toLowerCase()) {
@@ -130,7 +136,24 @@ export function SwapMeetView({
 
       return true;
     });
-  }, [listings, searchQuery, typeFilter, formatFilter, platformFilter, currentUserId]);
+
+    return [...matched].sort((a, b) => {
+      if (sortBy === 'price_asc') {
+        const pa = a.for_sale && a.price !== null ? a.price : Number.POSITIVE_INFINITY;
+        const pb = b.for_sale && b.price !== null ? b.price : Number.POSITIVE_INFINITY;
+        return pa - pb;
+      }
+      if (sortBy === 'price_desc') {
+        const pa = a.for_sale && a.price !== null ? a.price : -1;
+        const pb = b.for_sale && b.price !== null ? b.price : -1;
+        return pb - pa;
+      }
+      if (sortBy === 'title') {
+        return a.title.localeCompare(b.title);
+      }
+      return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+    });
+  }, [listings, searchQuery, typeFilter, categoryFilter, formatFilter, platformFilter, sortBy, currentUserId]);
 
   const groupedTitles = useMemo<GroupedMarketplaceTitle[]>(() => {
     const map: Record<string, GroupedMarketplaceTitle> = {};
@@ -1029,12 +1052,39 @@ export function SwapMeetView({
         })}
       </ScrollView>
 
-      {/* Format Filters */}
+      {/* Format + Category Filters */}
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.filterStrip}
       >
+        {(
+          [
+            { id: 'all', label: 'ALL TYPES' },
+            { id: 'movie', label: 'MOVIES' },
+            { id: 'tv', label: 'TV' },
+            { id: 'lot', label: 'LOTS' },
+          ] as const
+        ).map((cat) => {
+          const active = categoryFilter === cat.id;
+          return (
+            <Pressable
+              key={cat.id}
+              onPress={() => {
+                playSound('click');
+                setCategoryFilter(cat.id);
+              }}
+              style={[styles.formatFilterChip, active && styles.filterPillActive]}
+            >
+              <Text style={[styles.formatFilterText, active && { color: '#000' }]}>
+                {cat.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+
+        <View style={styles.filterDivider} />
+
         {['ALL', ...LISTING_FORMATS].map((fmt) => {
           const active = formatFilter === fmt;
           return (
@@ -1059,6 +1109,55 @@ export function SwapMeetView({
           );
         })}
       </ScrollView>
+
+      {/* Sort Row */}
+      <View style={styles.sortRow}>
+        <Text style={styles.sortLabel}>SORT:</Text>
+        {(
+          [
+            { id: 'newest', label: 'NEWEST' },
+            { id: 'price_asc', label: 'PRICE ↑' },
+            { id: 'price_desc', label: 'PRICE ↓' },
+            { id: 'title', label: 'A–Z' },
+          ] as const
+        ).map((opt) => {
+          const active = sortBy === opt.id;
+          return (
+            <Pressable
+              key={opt.id}
+              onPress={() => {
+                playSound('click');
+                setSortBy(opt.id);
+              }}
+              style={[styles.sortChip, active && styles.sortChipActive]}
+            >
+              <Text style={[styles.sortChipText, active && styles.sortChipTextActive]}>
+                {opt.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+        {(typeFilter !== 'all' ||
+          categoryFilter !== 'all' ||
+          formatFilter !== 'ALL' ||
+          platformFilter !== 'ALL' ||
+          searchQuery.trim().length > 0) && (
+          <Pressable
+            onPress={() => {
+              playSound('click');
+              setTypeFilter('all');
+              setCategoryFilter('all');
+              setFormatFilter('ALL');
+              setPlatformFilter('ALL');
+              setSearchQuery('');
+              setSortBy('newest');
+            }}
+            style={styles.clearFiltersBtn}
+          >
+            <Text style={styles.clearFiltersText}>RESET</Text>
+          </Pressable>
+        )}
+      </View>
 
       {/* Results List */}
       {isLoading ? (
@@ -1272,6 +1371,58 @@ const styles = StyleSheet.create({
   },
   formatFilterText: {
     color: '#737373',
+    fontFamily: 'SpaceMono',
+    fontSize: 8,
+    fontWeight: 'bold',
+  },
+  sortRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 8,
+    paddingTop: 2,
+  },
+  sortLabel: {
+    color: '#525252',
+    fontFamily: 'SpaceMono',
+    fontSize: 8,
+    fontWeight: 'bold',
+    letterSpacing: 1,
+    marginRight: 2,
+  },
+  sortChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 5,
+    backgroundColor: '#121212',
+    borderWidth: 1,
+    borderColor: '#242424',
+  },
+  sortChipActive: {
+    backgroundColor: 'rgba(245, 158, 11, 0.16)',
+    borderColor: 'rgba(245, 158, 11, 0.5)',
+  },
+  sortChipText: {
+    color: '#737373',
+    fontFamily: 'SpaceMono',
+    fontSize: 8,
+    fontWeight: 'bold',
+  },
+  sortChipTextActive: {
+    color: '#f59e0b',
+  },
+  clearFiltersBtn: {
+    marginLeft: 'auto',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 5,
+    backgroundColor: 'rgba(239, 68, 68, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+  },
+  clearFiltersText: {
+    color: '#f87171',
     fontFamily: 'SpaceMono',
     fontSize: 8,
     fontWeight: 'bold',

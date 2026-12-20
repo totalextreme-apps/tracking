@@ -193,7 +193,9 @@ export function useUpdateMarketplaceListing(userId?: string | null) {
   return useMutation({
     mutationFn: async ({ id, ...updates }: UpdateMarketplaceListingInput) => {
       if (!userId) throw new Error('You must be signed in to update a listing.');
-      const payload: Record<string, any> = {};
+      const payload: Record<string, any> = {
+        updated_at: new Date().toISOString(),
+      };
       if (updates.title !== undefined) payload.title = updates.title.trim();
       if (updates.media_type !== undefined) payload.media_type = updates.media_type;
       if (updates.tmdb_id !== undefined) payload.tmdb_id = updates.tmdb_id;

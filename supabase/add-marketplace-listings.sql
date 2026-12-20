@@ -8,50 +8,60 @@ CREATE TABLE IF NOT EXISTS public.marketplace_listings (
   id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
   user_id UUID REFERENCES public.profiles(id) ON DELETE CASCADE NOT NULL,
 
-  -- Title & optional TMDB linkage (never tied to collection_items)
   title TEXT NOT NULL CHECK (char_length(trim(title)) > 0),
   media_type TEXT NOT NULL DEFAULT 'movie' CHECK (media_type IN ('movie', 'tv', 'lot')),
   tmdb_id INTEGER,
   poster_path TEXT,
   backdrop_path TEXT,
   release_year TEXT,
-  genres TEXT[] DEFAULT '{}'::TEXT[],
-  lot_titles TEXT[] DEFAULT '{}'::TEXT[],
+  genres TEXT[] DEFAULT ARRAY[]::TEXT[],
+  lot_titles TEXT[] DEFAULT ARRAY[]::TEXT[],
 
-  -- Physical item details
   format TEXT NOT NULL DEFAULT 'VHS',
   edition TEXT,
   condition TEXT,
   description TEXT,
-  image_urls TEXT[] DEFAULT '{}'::TEXT[],
+  image_urls TEXT[] DEFAULT ARRAY[]::TEXT[],
 
-  -- Sale / Trade details
   for_sale BOOLEAN NOT NULL DEFAULT true,
   for_trade BOOLEAN NOT NULL DEFAULT false,
   price NUMERIC(10, 2) CHECK (price IS NULL OR price >= 0),
 
-  -- Trusted off-app marketplace link
   external_url TEXT,
   platform TEXT CHECK (
     platform IS NULL OR platform IN ('ebay', 'mercari', 'vinted', 'whatnot')
   ),
 
-  -- Lifecycle
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'sold')),
-  created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc', now()),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc', now()),
 
-  -- At least one of for_sale or for_trade must be enabled
   CONSTRAINT marketplace_listings_type_check CHECK (for_sale OR for_trade),
-
-  -- Enforce trusted marketplace HTTPS URLs when external_url is provided
   CONSTRAINT marketplace_listings_trusted_url_check CHECK (
     external_url IS NULL
-    OR external_url ~* '^https://([a-z0-9-]+\.)*(ebay\.(com|co\.uk|ca|com\.au|de|fr|it|es|ie|nl|at|ch|be|pl|ph|com\.sg|com\.my|com\.hk)|ebay\.us|mercari\.(com|jp)|merc\.li|vinted\.(com|co\.uk|fr|de|es|it|nl|pl|ca|be|at|cz|lt|lu|pt|se|sk|dk|fi|hu|ro|gr|hr)|whatnot\.com)(/|$|\?)'
+    OR (
+      lower(external_url) LIKE 'https://%'
+      AND (
+        split_part(split_part(split_part(lower(external_url), '://', 2), '/', 1), '?', 1) IN (
+          'ebay.com', 'ebay.co.uk', 'ebay.ca', 'ebay.com.au', 'ebay.us',
+          'mercari.com', 'mercari.jp', 'merc.li',
+          'vinted.com', 'vinted.co.uk', 'vinted.fr', 'vinted.de', 'vinted.es', 'vinted.it', 'vinted.nl', 'vinted.pl', 'vinted.ca',
+          'whatnot.com'
+        )
+        OR split_part(split_part(split_part(lower(external_url), '://', 2), '/', 1), '?', 1) LIKE '%.ebay.com'
+        OR split_part(split_part(split_part(lower(external_url), '://', 2), '/', 1), '?', 1) LIKE '%.ebay.co.uk'
+        OR split_part(split_part(split_part(lower(external_url), '://', 2), '/', 1), '?', 1) LIKE '%.ebay.ca'
+        OR split_part(split_part(split_part(lower(external_url), '://', 2), '/', 1), '?', 1) LIKE '%.ebay.com.au'
+        OR split_part(split_part(split_part(lower(external_url), '://', 2), '/', 1), '?', 1) LIKE '%.mercari.com'
+        OR split_part(split_part(split_part(lower(external_url), '://', 2), '/', 1), '?', 1) LIKE '%.mercari.jp'
+        OR split_part(split_part(split_part(lower(external_url), '://', 2), '/', 1), '?', 1) LIKE '%.vinted.com'
+        OR split_part(split_part(split_part(lower(external_url), '://', 2), '/', 1), '?', 1) LIKE '%.vinted.co.uk'
+        OR split_part(split_part(split_part(lower(external_url), '://', 2), '/', 1), '?', 1) LIKE '%.whatnot.com'
+      )
+    )
   )
 );
 
--- Indexes for fast feed, profile bin, and title grouping queries
 CREATE INDEX IF NOT EXISTS idx_marketplace_listings_status_created
   ON public.marketplace_listings (status, created_at DESC);
 
@@ -62,24 +72,6 @@ CREATE INDEX IF NOT EXISTS idx_marketplace_listings_tmdb
   ON public.marketplace_listings (media_type, tmdb_id)
   WHERE tmdb_id IS NOT NULL;
 
--- Updated_at trigger
-CREATE OR REPLACE FUNCTION public.set_marketplace_listings_updated_at()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-AS $$
-BEGIN
-  NEW.updated_at = timezone('utc'::text, now());
-  RETURN NEW;
-END;
-$$;
-
-DROP TRIGGER IF EXISTS trg_marketplace_listings_updated_at ON public.marketplace_listings;
-CREATE TRIGGER trg_marketplace_listings_updated_at
-  BEFORE UPDATE ON public.marketplace_listings
-  FOR EACH ROW
-  EXECUTE FUNCTION public.set_marketplace_listings_updated_at();
-
--- Row Level Security
 ALTER TABLE public.marketplace_listings ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Marketplace listings are viewable by everyone" ON public.marketplace_listings;
@@ -103,7 +95,6 @@ CREATE POLICY "Users can delete their own marketplace listings"
   ON public.marketplace_listings FOR DELETE
   USING (auth.uid() = user_id);
 
--- Storage bucket for listing photos (public read, owner write/delete)
 INSERT INTO storage.buckets (id, name, public)
 VALUES ('listings', 'listings', true)
 ON CONFLICT (id) DO NOTHING;
