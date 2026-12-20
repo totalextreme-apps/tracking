@@ -852,14 +852,6 @@ export default function HomeScreen() {
             </View>
           )}
 
-          {/* SWAP MEET LISTINGS CAROUSEL (OWNED COLLECTION PAGE) */}
-          {!thriftMode && !isGuest && userId && (
-            <UserSwapMeetCarousel
-              userId={userId}
-              isOwnProfile
-            />
-          )}
-
           {/* ON DISPLAY SECTION (OWNED) - ONLY IN STACKS MODE */}
           {onDisplay.length > 0 && !thriftMode && (
             <View className="mb-8 mt-6">
@@ -1026,6 +1018,14 @@ export default function HomeScreen() {
                 </ScrollView>
               </View>
             </View>
+          )}
+
+          {/* SWAP MEET LISTINGS CAROUSEL (OWNED COLLECTION PAGE) */}
+          {!thriftMode && !isGuest && userId && (
+            <UserSwapMeetCarousel
+              userId={userId}
+              isOwnProfile
+            />
           )}
 
           {/* THE GRAILS SECTION (WISHLIST) - ONLY IN THRIFT MODE */}

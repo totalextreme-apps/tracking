@@ -18,8 +18,11 @@ import {
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import Slider from '@react-native-community/slider';
+import * as Haptics from 'expo-haptics';
 import { useAuth } from '@/context/AuthContext';
 import { useSound } from '@/context/SoundContext';
+import { usePersistedState } from '@/hooks/usePersistedState';
 import { CreateListingModal } from '@/components/CreateListingModal';
 import {
   useDeleteMarketplaceListing,
@@ -81,6 +84,22 @@ export function SwapMeetView({
   const [formatFilter, setFormatFilter] = useState<string>('ALL');
   const [platformFilter, setPlatformFilter] = useState<'ALL' | TrustedMarketplacePlatform>('ALL');
   const [sortBy, setSortBy] = useState<'newest' | 'price_asc' | 'price_desc' | 'title'>('newest');
+  const [showFilters, setShowFilters] = useState(false);
+
+  const maxGridCols = isDesktop ? 8 : 4;
+  const [gridColumns, setGridColumns, columnsHydrated] = usePersistedState<number>(
+    'swapmeet_numColumns',
+    isDesktop ? 4 : 2
+  );
+  const [isSliderLocked, setIsSliderLocked] = usePersistedState<boolean>(
+    'swapmeet_slider_locked',
+    false
+  );
+  const resolvedColumns = Math.max(1, Math.min(maxGridCols, gridColumns || (isDesktop ? 4 : 2)));
+  const activeSecondaryFilterCount =
+    (categoryFilter !== 'all' ? 1 : 0) +
+    (formatFilter !== 'ALL' ? 1 : 0) +
+    (platformFilter !== 'ALL' ? 1 : 0);
 
   const [createModalVisible, setCreateModalVisible] = useState(false);
   const [editingListing, setEditingListing] = useState<MarketplaceListing | null>(null);
@@ -342,6 +361,104 @@ export function SwapMeetView({
     const platformInfo = item.platform ? PLATFORM_META[item.platform] : null;
     const formatColor = FORMAT_COLORS[item.format] || '#737373';
     const isSold = item.status === 'sold';
+    const isSingleCol = resolvedColumns === 1;
+    const isCompactGrid = resolvedColumns >= 5;
+    const cardMaxWidth = isSingleCol ? '100%' : `${100 / resolvedColumns - 0.8}%`;
+
+    if (isSingleCol) {
+      return (
+        <Pressable
+          onPress={() => {
+            playSound('click');
+            setSelectedListing(item);
+          }}
+          style={[styles.singleColCard, isSold && { opacity: 0.6 }]}
+        >
+          <View style={styles.singleColImageBox}>
+            {imageUrl ? (
+              <Image source={{ uri: imageUrl }} style={styles.feedImage} contentFit="cover" cachePolicy="memory-disk" />
+            ) : (
+              <View style={styles.placeholderPoster}>
+                <Ionicons name="videocam-outline" size={24} color="#404040" />
+                <Text style={styles.placeholderText}>{item.format}</Text>
+              </View>
+            )}
+            {isSold && (
+              <View style={styles.soldOverlay}>
+                <Text style={styles.soldOverlayText}>SOLD</Text>
+              </View>
+            )}
+          </View>
+
+          <View style={styles.singleColBody}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <View style={[styles.formatChip, { backgroundColor: formatColor }]}>
+                <Text style={styles.formatChipText}>
+                  {item.format === 'BluRay' ? 'BLU-RAY' : item.format.toUpperCase()}
+                </Text>
+              </View>
+              {item.media_type === 'lot' && (
+                <View style={styles.lotChip}>
+                  <Text style={styles.lotChipText}>
+                    {item.lot_titles && item.lot_titles.length > 0
+                      ? `LOT • ${item.lot_titles.length}`
+                      : 'LOT'}
+                  </Text>
+                </View>
+              )}
+              {platformInfo && (
+                <View
+                  style={[
+                    styles.platformBadge,
+                    { backgroundColor: platformInfo.bg, borderColor: platformInfo.border },
+                  ]}
+                >
+                  <Text style={[styles.platformBadgeText, { color: platformInfo.color }]}>
+                    {platformInfo.shortLabel}
+                  </Text>
+                </View>
+              )}
+            </View>
+
+            <Text style={styles.singleColTitle} numberOfLines={2}>
+              {item.title}
+            </Text>
+
+            <Text style={styles.feedConditionText} numberOfLines={1}>
+              {item.condition || item.edition || 'Physical Copy'}
+            </Text>
+
+            <View style={styles.singleColFooter}>
+              <View style={styles.sellerMiniRow}>
+                {item.profiles?.avatar_url ? (
+                  <Image source={{ uri: item.profiles.avatar_url }} style={styles.sellerMiniAvatar} />
+                ) : (
+                  <View style={styles.sellerMiniAvatarEmpty}>
+                    <Ionicons name="person" size={9} color="#737373" />
+                  </View>
+                )}
+                <Text style={styles.sellerMiniName} numberOfLines={1}>
+                  @{item.profiles?.username || 'member'}
+                </Text>
+              </View>
+
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                {item.for_trade && (
+                  <View style={styles.tradeBadgeSmall}>
+                    <Text style={styles.tradeBadgeTextSmall}>TRADE</Text>
+                  </View>
+                )}
+                {item.for_sale && item.price !== null && (
+                  <View style={styles.pricePill}>
+                    <Text style={styles.pricePillText}>{formatListingPrice(item.price)}</Text>
+                  </View>
+                )}
+              </View>
+            </View>
+          </View>
+        </Pressable>
+      );
+    }
 
     return (
       <Pressable
@@ -351,7 +468,7 @@ export function SwapMeetView({
         }}
         style={[
           styles.feedCard,
-          isDesktop ? styles.feedCardDesktop : styles.feedCardMobile,
+          { flex: 1, maxWidth: cardMaxWidth as any },
           isSold && { opacity: 0.6 },
         ]}
       >
@@ -393,8 +510,15 @@ export function SwapMeetView({
           {/* Bottom price / trade bar */}
           <View style={styles.cardBottomBadges}>
             {item.for_sale && item.price !== null && (
-              <View style={styles.pricePill}>
-                <Text style={styles.pricePillText}>{formatListingPrice(item.price)}</Text>
+              <View style={[styles.pricePill, isCompactGrid && { paddingHorizontal: 6, paddingVertical: 2 }]}>
+                <Text
+                  style={[
+                    styles.pricePillText,
+                    isCompactGrid && { fontSize: resolvedColumns >= 7 ? 10 : 12 },
+                  ]}
+                >
+                  {formatListingPrice(item.price)}
+                </Text>
               </View>
             )}
             {item.for_trade && (
@@ -974,10 +1098,10 @@ export function SwapMeetView({
     );
   };
 
-  const numColumns = viewMode === 'feed' ? (isDesktop ? 4 : 2) : 1;
+  const numColumns = viewMode === 'feed' ? resolvedColumns : 1;
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, isDesktop && styles.containerDesktop]}>
       {/* Top Banner & Post Button */}
       <View style={styles.topHeader}>
         <View style={{ flex: 1, marginRight: 10 }}>
@@ -992,177 +1116,323 @@ export function SwapMeetView({
         </Pressable>
       </View>
 
-      {/* Search + View Mode Toggle */}
-      <View style={styles.searchControlsRow}>
-        <View style={styles.searchBar}>
-          <Ionicons name="search" size={15} color="#737373" />
-          <TextInput
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-            placeholder="Search tapes, movies, sellers..."
-            placeholderTextColor="#525252"
-            style={styles.searchInput}
-          />
-          {searchQuery.length > 0 && (
-            <Pressable onPress={() => setSearchQuery('')}>
-              <Ionicons name="close-circle" size={15} color="#737373" />
-            </Pressable>
-          )}
-        </View>
-
-        <View style={styles.viewToggle}>
-          <Pressable
-            onPress={() => {
-              playSound('click');
-              setViewMode('feed');
-            }}
-            style={[styles.viewToggleBtn, viewMode === 'feed' && styles.viewToggleBtnActive]}
+      {/* Clean Primary Nav / Search Bar */}
+      <View style={styles.navToolbar}>
+        {/* Primary Scope Tabs + View Mode + Filters Toggle */}
+        <View style={styles.navTopRow}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.primaryTabsRow}
+            style={{ flexShrink: 1 }}
           >
-            <Text
-              style={[styles.viewToggleText, viewMode === 'feed' && styles.viewToggleTextActive]}
-            >
-              FEED
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => {
-              playSound('click');
-              setViewMode('by-title');
-            }}
-            style={[styles.viewToggleBtn, viewMode === 'by-title' && styles.viewToggleBtnActive]}
-          >
-            <Text
-              style={[
-                styles.viewToggleText,
-                viewMode === 'by-title' && styles.viewToggleTextActive,
-              ]}
-            >
-              BY TITLE
-            </Text>
-          </Pressable>
-        </View>
-      </View>
+            {(
+              [
+                { id: 'all', label: 'ALL' },
+                { id: 'sale', label: 'FOR SALE' },
+                { id: 'trade', label: 'FOR TRADE' },
+                ...(currentUserId ? [{ id: 'mine', label: 'MY LISTINGS' }] : []),
+              ] as const
+            ).map((tab) => (
+              <Pressable
+                key={tab.id}
+                onPress={() => {
+                  playSound('click');
+                  setTypeFilter(tab.id as any);
+                }}
+                style={[styles.primaryTabPill, typeFilter === tab.id && styles.primaryTabPillActive]}
+              >
+                <Text
+                  style={[
+                    styles.primaryTabText,
+                    typeFilter === tab.id && styles.primaryTabTextActive,
+                  ]}
+                >
+                  {tab.label}
+                </Text>
+              </Pressable>
+            ))}
+          </ScrollView>
 
-      {/* Type + Platform Filters */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.filterStrip}
-      >
-        {(
-          [
-            { id: 'all', label: 'ALL' },
-            { id: 'sale', label: 'FOR SALE' },
-            { id: 'trade', label: 'FOR TRADE' },
-            ...(currentUserId ? [{ id: 'mine', label: 'MY LISTINGS' }] : []),
-          ] as const
-        ).map((tab) => (
-          <Pressable
-            key={tab.id}
-            onPress={() => {
-              playSound('click');
-              setTypeFilter(tab.id as any);
-            }}
-            style={[styles.filterPill, typeFilter === tab.id && styles.filterPillActive]}
-          >
-            <Text
-              style={[styles.filterPillText, typeFilter === tab.id && styles.filterPillTextActive]}
-            >
-              {tab.label}
-            </Text>
-          </Pressable>
-        ))}
-
-        <View style={styles.filterDivider} />
-
-        {(['ALL', 'ebay', 'mercari', 'vinted', 'whatnot'] as const).map((plat) => {
-          const active = platformFilter === plat;
-          const meta = plat === 'ALL' ? null : PLATFORM_META[plat];
-          return (
+          <View style={styles.navRightControls}>
             <Pressable
-              key={plat}
               onPress={() => {
                 playSound('click');
-                setPlatformFilter(plat);
+                setShowFilters((prev) => !prev);
               }}
               style={[
-                styles.filterPill,
-                active &&
-                  (meta
-                    ? { backgroundColor: meta.bg, borderColor: meta.border }
-                    : styles.filterPillActive),
+                styles.filtersToggleBtn,
+                (showFilters || activeSecondaryFilterCount > 0) && styles.filtersToggleBtnActive,
               ]}
             >
+              <Ionicons
+                name="options-outline"
+                size={13}
+                color={showFilters || activeSecondaryFilterCount > 0 ? '#000' : '#a3a3a3'}
+              />
               <Text
                 style={[
-                  styles.filterPillText,
-                  active && { color: meta ? meta.color : '#000' },
+                  styles.filtersToggleText,
+                  (showFilters || activeSecondaryFilterCount > 0) && styles.filtersToggleTextActive,
                 ]}
               >
-                {plat === 'ALL' ? 'ALL SITES' : meta!.shortLabel}
+                FILTERS{activeSecondaryFilterCount > 0 ? ` (${activeSecondaryFilterCount})` : ''}
               </Text>
             </Pressable>
-          );
-        })}
-      </ScrollView>
 
-      {/* Format + Category Filters */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.filterStrip}
-      >
-        {(
-          [
-            { id: 'all', label: 'ALL TYPES' },
-            { id: 'movie', label: 'MOVIES' },
-            { id: 'tv', label: 'TV' },
-            { id: 'lot', label: 'LOTS' },
-          ] as const
-        ).map((cat) => {
-          const active = categoryFilter === cat.id;
-          return (
-            <Pressable
-              key={cat.id}
-              onPress={() => {
-                playSound('click');
-                setCategoryFilter(cat.id);
-              }}
-              style={[styles.formatFilterChip, active && styles.filterPillActive]}
+            <View style={styles.viewToggle}>
+              <Pressable
+                onPress={() => {
+                  playSound('click');
+                  setViewMode('feed');
+                }}
+                style={[styles.viewToggleBtn, viewMode === 'feed' && styles.viewToggleBtnActive]}
+              >
+                <Text
+                  style={[styles.viewToggleText, viewMode === 'feed' && styles.viewToggleTextActive]}
+                >
+                  GRID
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  playSound('click');
+                  setViewMode('by-title');
+                }}
+                style={[styles.viewToggleBtn, viewMode === 'by-title' && styles.viewToggleBtnActive]}
+              >
+                <Text
+                  style={[
+                    styles.viewToggleText,
+                    viewMode === 'by-title' && styles.viewToggleTextActive,
+                  ]}
+                >
+                  BY TITLE
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+
+        {/* Search + Sort + Grid Slider Row */}
+        <View style={[styles.navBottomRow, !isDesktop && { flexDirection: 'column', alignItems: 'stretch' }]}>
+          <View style={[styles.searchBar, isDesktop && { maxWidth: 360 }]}>
+            <Ionicons name="search" size={14} color="#737373" />
+            <TextInput
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder="Search tapes, movies, sellers..."
+              placeholderTextColor="#525252"
+              style={styles.searchInput}
+            />
+            {searchQuery.length > 0 && (
+              <Pressable onPress={() => setSearchQuery('')}>
+                <Ionicons name="close-circle" size={14} color="#737373" />
+              </Pressable>
+            )}
+          </View>
+
+          <View style={styles.sortAndSliderGroup}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.sortRowInline}
             >
-              <Text style={[styles.formatFilterText, active && { color: '#000' }]}>
-                {cat.label}
-              </Text>
-            </Pressable>
-          );
-        })}
+              <Text style={styles.sortLabel}>SORT:</Text>
+              {(
+                [
+                  { id: 'newest', label: 'NEWEST' },
+                  { id: 'price_asc', label: 'PRICE ↑' },
+                  { id: 'price_desc', label: 'PRICE ↓' },
+                  { id: 'title', label: 'A–Z' },
+                ] as const
+              ).map((opt) => {
+                const active = sortBy === opt.id;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    onPress={() => {
+                      playSound('click');
+                      setSortBy(opt.id);
+                    }}
+                    style={[styles.sortChip, active && styles.sortChipActive]}
+                  >
+                    <Text style={[styles.sortChipText, active && styles.sortChipTextActive]}>
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+              {(typeFilter !== 'all' ||
+                categoryFilter !== 'all' ||
+                formatFilter !== 'ALL' ||
+                platformFilter !== 'ALL' ||
+                searchQuery.trim().length > 0) && (
+                <Pressable
+                  onPress={() => {
+                    playSound('click');
+                    setTypeFilter('all');
+                    setCategoryFilter('all');
+                    setFormatFilter('ALL');
+                    setPlatformFilter('ALL');
+                    setSearchQuery('');
+                    setSortBy('newest');
+                  }}
+                  style={styles.clearFiltersBtn}
+                >
+                  <Text style={styles.clearFiltersText}>RESET</Text>
+                </Pressable>
+              )}
+            </ScrollView>
 
-        <View style={styles.filterDivider} />
+            {/* Grid Size Slider (like My Stacks / Collection) */}
+            {viewMode === 'feed' && (
+              <View style={styles.gridSliderBox}>
+                <Ionicons name="grid-outline" size={12} color="#f59e0b" />
+                <Text style={styles.gridSliderLabel}>
+                  {resolvedColumns === 1 ? 'LIST' : `${resolvedColumns} COL`}
+                </Text>
+                <Slider
+                  key={columnsHydrated ? 'swap-h' : 'swap-uh'}
+                  style={{ width: isDesktop ? 120 : 100, height: 24 }}
+                  minimumValue={1}
+                  maximumValue={maxGridCols}
+                  step={1}
+                  value={resolvedColumns}
+                  onValueChange={(val) => {
+                    if (!isSliderLocked) {
+                      setGridColumns(val);
+                      if (Platform.OS !== 'web') {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      }
+                    }
+                  }}
+                  minimumTrackTintColor={isSliderLocked ? '#666' : '#f59e0b'}
+                  maximumTrackTintColor="#333"
+                  thumbTintColor={isSliderLocked ? '#666' : '#f59e0b'}
+                  disabled={isSliderLocked}
+                />
+                <Pressable
+                  onPress={() => {
+                    setIsSliderLocked(!isSliderLocked);
+                    playSound('click');
+                    if (Platform.OS !== 'web') {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    }
+                  }}
+                  style={[styles.sliderLockBtn, isSliderLocked && styles.sliderLockBtnActive]}
+                  hitSlop={6}
+                >
+                  <Ionicons
+                    name={isSliderLocked ? 'lock-closed' : 'lock-open-outline'}
+                    size={12}
+                    color={isSliderLocked ? '#f59e0b' : '#737373'}
+                  />
+                </Pressable>
+              </View>
+            )}
+          </View>
+        </View>
 
-        {['ALL', ...LISTING_FORMATS].map((fmt) => {
-          const active = formatFilter === fmt;
-          return (
-            <Pressable
-              key={fmt}
-              onPress={() => {
-                playSound('click');
-                setFormatFilter(fmt);
-              }}
-              style={[
-                styles.formatFilterChip,
-                active && {
-                  backgroundColor: fmt === 'ALL' ? '#f59e0b' : FORMAT_COLORS[fmt] || '#f59e0b',
-                  borderColor: 'transparent',
-                },
-              ]}
-            >
-              <Text style={[styles.formatFilterText, active && { color: '#000' }]}>
-                {fmt === 'BluRay' ? 'BLU-RAY' : fmt.toUpperCase()}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
+        {/* Collapsible Secondary Filters Drawer */}
+        {showFilters && (
+          <View style={styles.filtersDrawer}>
+            <View style={styles.filterGroupRow}>
+              <Text style={styles.filterGroupLabel}>SITE</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterGroupChips}>
+                {(['ALL', 'ebay', 'mercari', 'vinted', 'whatnot'] as const).map((plat) => {
+                  const active = platformFilter === plat;
+                  const meta = plat === 'ALL' ? null : PLATFORM_META[plat];
+                  return (
+                    <Pressable
+                      key={plat}
+                      onPress={() => {
+                        playSound('click');
+                        setPlatformFilter(plat);
+                      }}
+                      style={[
+                        styles.filterPill,
+                        active &&
+                          (meta
+                            ? { backgroundColor: meta.bg, borderColor: meta.border }
+                            : styles.filterPillActive),
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.filterPillText,
+                          active && { color: meta ? meta.color : '#000' },
+                        ]}
+                      >
+                        {plat === 'ALL' ? 'ALL SITES' : meta!.shortLabel}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+
+            <View style={styles.filterGroupRow}>
+              <Text style={styles.filterGroupLabel}>TYPE</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterGroupChips}>
+                {(
+                  [
+                    { id: 'all', label: 'ALL TYPES' },
+                    { id: 'movie', label: 'MOVIES' },
+                    { id: 'tv', label: 'TV' },
+                    { id: 'lot', label: 'LOTS' },
+                  ] as const
+                ).map((cat) => {
+                  const active = categoryFilter === cat.id;
+                  return (
+                    <Pressable
+                      key={cat.id}
+                      onPress={() => {
+                        playSound('click');
+                        setCategoryFilter(cat.id);
+                      }}
+                      style={[styles.formatFilterChip, active && styles.filterPillActive]}
+                    >
+                      <Text style={[styles.formatFilterText, active && { color: '#000' }]}>
+                        {cat.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+
+            <View style={styles.filterGroupRow}>
+              <Text style={styles.filterGroupLabel}>FORMAT</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterGroupChips}>
+                {['ALL', ...LISTING_FORMATS].map((fmt) => {
+                  const active = formatFilter === fmt;
+                  return (
+                    <Pressable
+                      key={fmt}
+                      onPress={() => {
+                        playSound('click');
+                        setFormatFilter(fmt);
+                      }}
+                      style={[
+                        styles.formatFilterChip,
+                        active && {
+                          backgroundColor: fmt === 'ALL' ? '#f59e0b' : FORMAT_COLORS[fmt] || '#f59e0b',
+                          borderColor: 'transparent',
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.formatFilterText, active && { color: '#000' }]}>
+                        {fmt === 'BluRay' ? 'BLU-RAY' : fmt.toUpperCase()}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          </View>
+        )}
+      </View>
 
       {/* Active Seller Filter Banner */}
       {activeSellerId && (
@@ -1191,55 +1461,6 @@ export function SwapMeetView({
           </Pressable>
         </View>
       )}
-
-      {/* Sort Row */}
-      <View style={styles.sortRow}>
-        <Text style={styles.sortLabel}>SORT:</Text>
-        {(
-          [
-            { id: 'newest', label: 'NEWEST' },
-            { id: 'price_asc', label: 'PRICE ↑' },
-            { id: 'price_desc', label: 'PRICE ↓' },
-            { id: 'title', label: 'A–Z' },
-          ] as const
-        ).map((opt) => {
-          const active = sortBy === opt.id;
-          return (
-            <Pressable
-              key={opt.id}
-              onPress={() => {
-                playSound('click');
-                setSortBy(opt.id);
-              }}
-              style={[styles.sortChip, active && styles.sortChipActive]}
-            >
-              <Text style={[styles.sortChipText, active && styles.sortChipTextActive]}>
-                {opt.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-        {(typeFilter !== 'all' ||
-          categoryFilter !== 'all' ||
-          formatFilter !== 'ALL' ||
-          platformFilter !== 'ALL' ||
-          searchQuery.trim().length > 0) && (
-          <Pressable
-            onPress={() => {
-              playSound('click');
-              setTypeFilter('all');
-              setCategoryFilter('all');
-              setFormatFilter('ALL');
-              setPlatformFilter('ALL');
-              setSearchQuery('');
-              setSortBy('newest');
-            }}
-            style={styles.clearFiltersBtn}
-          >
-            <Text style={styles.clearFiltersText}>RESET</Text>
-          </Pressable>
-        )}
-      </View>
 
       {/* Results List */}
       {isLoading ? (
@@ -1270,7 +1491,7 @@ export function SwapMeetView({
             numColumns={numColumns}
             scrollEnabled={scrollEnabled}
             renderItem={renderFeedCard}
-            columnWrapperStyle={styles.feedGridRow}
+            columnWrapperStyle={numColumns > 1 ? styles.feedGridRow : undefined}
             contentContainerStyle={styles.listContent}
             refreshControl={
               <RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor="#f59e0b" />
@@ -1316,9 +1537,192 @@ export function SwapMeetView({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+    width: '100%',
+    maxWidth: 1400,
+    alignSelf: 'center',
     paddingHorizontal: 14,
-    paddingTop: 8,
+    paddingTop: 10,
     paddingBottom: 24,
+  },
+  containerDesktop: {
+    paddingHorizontal: 32,
+    paddingTop: 16,
+  },
+  navToolbar: {
+    backgroundColor: '#111111',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#222222',
+    padding: 12,
+    marginBottom: 14,
+    gap: 10,
+  },
+  navTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    flexWrap: 'wrap',
+  },
+  primaryTabsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  primaryTabPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: '#181818',
+    borderWidth: 1,
+    borderColor: '#2a2a2a',
+  },
+  primaryTabPillActive: {
+    backgroundColor: '#f59e0b',
+    borderColor: '#f59e0b',
+  },
+  primaryTabText: {
+    color: '#a3a3a3',
+    fontFamily: 'SpaceMono',
+    fontSize: 10,
+    fontWeight: 'bold',
+    letterSpacing: 0.6,
+  },
+  primaryTabTextActive: {
+    color: '#000',
+  },
+  navRightControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  filtersToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: '#181818',
+    borderWidth: 1,
+    borderColor: '#2a2a2a',
+  },
+  filtersToggleBtnActive: {
+    backgroundColor: '#f59e0b',
+    borderColor: '#f59e0b',
+  },
+  filtersToggleText: {
+    color: '#a3a3a3',
+    fontFamily: 'SpaceMono',
+    fontSize: 9,
+    fontWeight: 'bold',
+  },
+  filtersToggleTextActive: {
+    color: '#000',
+  },
+  navBottomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    flexWrap: 'wrap',
+  },
+  sortAndSliderGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    flex: 1,
+    flexWrap: 'wrap',
+  },
+  sortRowInline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  gridSliderBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#181818',
+    borderWidth: 1,
+    borderColor: '#2a2a2a',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  gridSliderLabel: {
+    color: '#f59e0b',
+    fontFamily: 'SpaceMono',
+    fontSize: 9,
+    fontWeight: 'bold',
+    minWidth: 34,
+  },
+  sliderLockBtn: {
+    padding: 4,
+    borderRadius: 12,
+    backgroundColor: '#242424',
+  },
+  sliderLockBtnActive: {
+    backgroundColor: 'rgba(245, 158, 11, 0.2)',
+  },
+  filtersDrawer: {
+    borderTopWidth: 1,
+    borderTopColor: '#222222',
+    paddingTop: 10,
+    gap: 8,
+  },
+  filterGroupRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  filterGroupLabel: {
+    color: '#737373',
+    fontFamily: 'SpaceMono',
+    fontSize: 8,
+    fontWeight: 'bold',
+    width: 48,
+    letterSpacing: 0.8,
+  },
+  filterGroupChips: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  singleColCard: {
+    flexDirection: 'row',
+    backgroundColor: '#121212',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#242424',
+    overflow: 'hidden',
+    marginBottom: 10,
+  },
+  singleColImageBox: {
+    width: 112,
+    height: 136,
+    backgroundColor: '#000',
+    position: 'relative',
+  },
+  singleColBody: {
+    flex: 1,
+    padding: 12,
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  singleColTitle: {
+    color: '#fff',
+    fontFamily: 'SpaceMono',
+    fontSize: 13,
+    fontWeight: 'bold',
+  },
+  singleColFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginTop: 4,
   },
   topHeader: {
     flexDirection: 'row',
