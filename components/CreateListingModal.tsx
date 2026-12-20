@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -27,6 +27,8 @@ import {
   type MarketplaceListing,
 } from '@/lib/marketplace';
 import {
+  deleteListingPhoto,
+  deleteListingPhotos,
   uploadListingPhoto,
   useCreateMarketplaceListing,
   useUpdateMarketplaceListing,
@@ -68,9 +70,15 @@ export function CreateListingModal({
   const [forSale, setForSale] = useState(true);
   const [forTrade, setForTrade] = useState(false);
   const [priceInput, setPriceInput] = useState('');
+  const [lookingFor, setLookingFor] = useState<string[]>([]);
+  const [lookingForInput, setLookingForInput] = useState('');
   const [externalUrl, setExternalUrl] = useState('');
   const [imageUrls, setImageUrls] = useState<string[]>([]);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const sessionUploadedUrlsRef = useRef<string[]>([]);
+  const webLibraryInputRef = useRef<HTMLInputElement | null>(null);
+  const webCameraInputRef = useRef<HTMLInputElement | null>(null);
 
   // Optional TMDB search state
   const [tmdbQuery, setTmdbQuery] = useState('');
@@ -83,6 +91,8 @@ export function CreateListingModal({
   useEffect(() => {
     if (!visible) return;
     setErrorMsg(null);
+    setPhotoError(null);
+    sessionUploadedUrlsRef.current = [];
     setTmdbQuery('');
     setTmdbResults([]);
     setShowTmdbSearch(false);
@@ -107,6 +117,8 @@ export function CreateListingModal({
           ? String(initialListing.price)
           : ''
       );
+      setLookingFor(initialListing.looking_for || []);
+      setLookingForInput('');
       setExternalUrl(initialListing.external_url || '');
       setImageUrls(initialListing.image_urls || []);
     } else {
@@ -125,6 +137,8 @@ export function CreateListingModal({
       setForSale(true);
       setForTrade(false);
       setPriceInput('');
+      setLookingFor([]);
+      setLookingForInput('');
       setExternalUrl('');
       setImageUrls([]);
     }
@@ -212,6 +226,26 @@ export function CreateListingModal({
     setLotTitles((prev) => prev.filter((_, idx) => idx !== index));
   };
 
+  const handleAddLookingFor = () => {
+    const parts = lookingForInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length === 0) return;
+    setLookingFor((prev) => {
+      const next = [...prev];
+      parts.forEach((p) => {
+        if (!next.includes(p)) next.push(p);
+      });
+      return next;
+    });
+    setLookingForInput('');
+  };
+
+  const handleRemoveLookingFor = (index: number) => {
+    setLookingFor((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
   const handleClearTmdbLink = () => {
     setTmdbId(null);
     setPosterPath(null);
@@ -219,33 +253,27 @@ export function CreateListingModal({
     setReleaseYear(null);
   };
 
-  const handleAddPhoto = async () => {
+  const uploadPickedPhoto = async (uri: string, base64?: string | null, webFile?: File | null) => {
     if (!userId) {
-      setErrorMsg('Please sign in to upload photos.');
+      const msg = 'Please sign in to upload photos.';
+      setPhotoError(msg);
+      setErrorMsg(msg);
       return;
     }
-    if (imageUrls.length >= MAX_PHOTOS) return;
 
+    setUploadingPhoto(true);
+    setPhotoError(null);
+    setErrorMsg(null);
     try {
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
-        allowsEditing: true,
-        quality: 0.6,
-        base64: Platform.OS !== 'web',
-      });
-
-      if (result.canceled || !result.assets?.[0]) return;
-
-      setUploadingPhoto(true);
-      setErrorMsg(null);
-      const asset = result.assets[0];
-      const publicUrl = await uploadListingPhoto(userId, asset.uri, asset.base64);
-      setImageUrls((prev) => [...prev, publicUrl]);
+      const publicUrl = await uploadListingPhoto(userId, uri, base64, webFile);
+      sessionUploadedUrlsRef.current = [...sessionUploadedUrlsRef.current, publicUrl];
+      setImageUrls((prev) => (prev.length < MAX_PHOTOS ? [...prev, publicUrl] : prev));
       if (Platform.OS !== 'web') {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       }
     } catch (e: any) {
-      const msg = e?.message || 'Photo upload failed.';
+      const msg = e?.message || 'Photo upload failed. Please try again.';
+      setPhotoError(msg);
       setErrorMsg(msg);
       if (Platform.OS !== 'web') {
         Alert.alert('Upload Failed', msg);
@@ -255,8 +283,107 @@ export function CreateListingModal({
     }
   };
 
+  const handleWebFileSelected = async (event: any) => {
+    const file: File | undefined = event?.target?.files?.[0];
+    if (event?.target) {
+      // Clear input value immediately so selecting/capturing another photo always triggers onChange
+      event.target.value = '';
+    }
+    if (!file) return;
+    if (imageUrls.length >= MAX_PHOTOS) return;
+    await uploadPickedPhoto('', null, file);
+  };
+
+  const handleTakePhoto = async () => {
+    if (!userId) {
+      setPhotoError('Please sign in to upload photos.');
+      return;
+    }
+    if (imageUrls.length >= MAX_PHOTOS || uploadingPhoto) return;
+
+    if (Platform.OS === 'web') {
+      webCameraInputRef.current?.click();
+      return;
+    }
+
+    try {
+      const { status } = await ImagePicker.requestCameraPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission Needed', 'Camera permission is required to take a listing photo.');
+        return;
+      }
+
+      const result = await ImagePicker.launchCameraAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 0.75,
+        base64: false,
+      });
+
+      if (result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
+      await uploadPickedPhoto(asset.uri, asset.base64, null);
+    } catch (e: any) {
+      const msg = e?.message || 'Could not open camera.';
+      setPhotoError(msg);
+      Alert.alert('Camera Error', msg);
+    }
+  };
+
+  const handleAddPhoto = async () => {
+    if (!userId) {
+      setPhotoError('Please sign in to upload photos.');
+      return;
+    }
+    if (imageUrls.length >= MAX_PHOTOS || uploadingPhoto) return;
+
+    if (Platform.OS === 'web') {
+      webLibraryInputRef.current?.click();
+      return;
+    }
+
+    try {
+      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission Needed', 'Photo library permission is required to attach photos.');
+        return;
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 0.75,
+        base64: false,
+      });
+
+      if (result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
+      await uploadPickedPhoto(asset.uri, asset.base64, null);
+    } catch (e: any) {
+      const msg = e?.message || 'Could not open photo library.';
+      setPhotoError(msg);
+      Alert.alert('Upload Failed', msg);
+    }
+  };
+
   const handleRemovePhoto = (index: number) => {
+    const removedUrl = imageUrls[index];
     setImageUrls((prev) => prev.filter((_, idx) => idx !== index));
+    // If this photo was uploaded in the current unsaved session, clean it up from storage immediately
+    if (removedUrl && sessionUploadedUrlsRef.current.includes(removedUrl)) {
+      sessionUploadedUrlsRef.current = sessionUploadedUrlsRef.current.filter((u) => u !== removedUrl);
+      deleteListingPhoto(removedUrl).catch(() => {});
+    }
+  };
+
+  const handleModalClose = () => {
+    // Clean up any unsaved photos uploaded during this modal session
+    const unsaved = sessionUploadedUrlsRef.current;
+    if (unsaved.length > 0) {
+      sessionUploadedUrlsRef.current = [];
+      deleteListingPhotos(unsaved).catch(() => {});
+    }
+    onClose();
   };
 
   const handleSubmit = async () => {
@@ -312,6 +439,15 @@ export function CreateListingModal({
       finalLotTitles = Array.from(new Set([...lotTitles, ...extra]));
     }
 
+    let finalLookingFor = lookingFor;
+    if (forTrade && lookingForInput.trim()) {
+      const extra = lookingForInput
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      finalLookingFor = Array.from(new Set([...lookingFor, ...extra]));
+    }
+
     const payload = {
       title: title.trim(),
       media_type: mediaType,
@@ -328,16 +464,25 @@ export function CreateListingModal({
       for_sale: forSale,
       for_trade: forTrade,
       price: forSale ? parsedPrice : null,
+      looking_for: forTrade ? finalLookingFor : [],
       external_url: validation.normalizedUrl,
       platform: validation.platform,
     };
 
     try {
       if (isEditing && initialListing) {
+        const previousUrls = initialListing.image_urls || [];
         await updateListing.mutateAsync({ id: initialListing.id, ...payload });
+        // Clean up any previously saved photos that the user removed while editing
+        const removedSavedUrls = previousUrls.filter((u) => !imageUrls.includes(u));
+        if (removedSavedUrls.length > 0) {
+          deleteListingPhotos(removedSavedUrls).catch(() => {});
+        }
       } else {
         await createListing.mutateAsync(payload);
       }
+      // Clear session ref so saved photos aren't deleted on close
+      sessionUploadedUrlsRef.current = [];
       if (Platform.OS !== 'web') {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
@@ -350,7 +495,7 @@ export function CreateListingModal({
   const isSaving = createListing.isPending || updateListing.isPending;
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={handleModalClose}>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={styles.backdrop}
@@ -366,7 +511,7 @@ export function CreateListingModal({
                 STANDALONE MARKETPLACE • NOT TIED TO YOUR COLLECTION
               </Text>
             </View>
-            <Pressable onPress={onClose} style={styles.closeBtn}>
+            <Pressable onPress={handleModalClose} style={styles.closeBtn}>
               <Ionicons name="close" size={20} color="#fff" />
             </Pressable>
           </View>
@@ -558,6 +703,41 @@ export function CreateListingModal({
               <Text style={styles.label}>PHOTOS ({imageUrls.length}/{MAX_PHOTOS})</Text>
               <Text style={styles.helperInline}>ACTUAL TAPE / SLIPCOVER PHOTOS</Text>
             </View>
+            {Platform.OS === 'web' && (
+              <>
+                <input
+                  ref={webCameraInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={handleWebFileSelected}
+                  style={{
+                    position: 'fixed',
+                    top: -9999,
+                    left: -9999,
+                    width: 1,
+                    height: 1,
+                    opacity: 0,
+                    pointerEvents: 'none',
+                  }}
+                />
+                <input
+                  ref={webLibraryInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleWebFileSelected}
+                  style={{
+                    position: 'fixed',
+                    top: -9999,
+                    left: -9999,
+                    width: 1,
+                    height: 1,
+                    opacity: 0,
+                    pointerEvents: 'none',
+                  }}
+                />
+              </>
+            )}
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -575,22 +755,41 @@ export function CreateListingModal({
                 </View>
               ))}
               {imageUrls.length < MAX_PHOTOS && (
-                <Pressable
-                  onPress={handleAddPhoto}
-                  disabled={uploadingPhoto}
-                  style={styles.addPhotoBtn}
-                >
-                  {uploadingPhoto ? (
-                    <ActivityIndicator size="small" color="#f59e0b" />
-                  ) : (
-                    <>
-                      <Ionicons name="camera-outline" size={20} color="#f59e0b" />
-                      <Text style={styles.addPhotoText}>ADD PHOTO</Text>
-                    </>
-                  )}
-                </Pressable>
+                <>
+                  <Pressable
+                    onPress={handleTakePhoto}
+                    disabled={uploadingPhoto}
+                    style={styles.addPhotoBtn}
+                  >
+                    {uploadingPhoto ? (
+                      <ActivityIndicator size="small" color="#f59e0b" />
+                    ) : (
+                      <>
+                        <Ionicons name="camera-outline" size={20} color="#f59e0b" />
+                        <Text style={styles.addPhotoText}>TAKE PHOTO</Text>
+                      </>
+                    )}
+                  </Pressable>
+                  <Pressable
+                    onPress={handleAddPhoto}
+                    disabled={uploadingPhoto}
+                    style={styles.addPhotoBtn}
+                  >
+                    {uploadingPhoto ? (
+                      <ActivityIndicator size="small" color="#f59e0b" />
+                    ) : (
+                      <>
+                        <Ionicons name="images-outline" size={20} color="#f59e0b" />
+                        <Text style={styles.addPhotoText}>LIBRARY</Text>
+                      </>
+                    )}
+                  </Pressable>
+                </>
               )}
             </ScrollView>
+            {photoError && (
+              <Text style={styles.fieldErrorText}>{photoError}</Text>
+            )}
 
             {/* Sale / Trade Toggles + Price */}
             <Text style={styles.label}>OFFERING</Text>
@@ -639,6 +838,47 @@ export function CreateListingModal({
                   />
                 </View>
               </>
+            )}
+
+            {forTrade && (
+              <View style={styles.tradeIsoSection}>
+                <Text style={styles.tradeIsoTitle}>
+                  LOOKING FOR IN TRADE / ISO ({lookingFor.length})
+                </Text>
+                <View style={styles.lotInputRow}>
+                  <TextInput
+                    value={lookingForInput}
+                    onChangeText={setLookingForInput}
+                    onSubmitEditing={handleAddLookingFor}
+                    placeholder="e.g. Scream VHS, 80s Slashers, Criterion 4K..."
+                    placeholderTextColor="#525252"
+                    style={styles.lotInput}
+                    returnKeyType="done"
+                  />
+                  <Pressable onPress={handleAddLookingFor} style={styles.tradeIsoAddBtn}>
+                    <Ionicons name="add" size={14} color="#fff" />
+                    <Text style={styles.tradeIsoAddBtnText}>ADD</Text>
+                  </Pressable>
+                </View>
+                {lookingFor.length > 0 ? (
+                  <View style={styles.lotChipsWrap}>
+                    {lookingFor.map((wanted, idx) => (
+                      <View key={`${wanted}-${idx}`} style={styles.tradeIsoChip}>
+                        <Text style={styles.tradeIsoChipText} numberOfLines={1}>
+                          {wanted}
+                        </Text>
+                        <Pressable onPress={() => handleRemoveLookingFor(idx)} hitSlop={6}>
+                          <Ionicons name="close-circle" size={13} color="#93c5fd" />
+                        </Pressable>
+                      </View>
+                    ))}
+                  </View>
+                ) : (
+                  <Text style={styles.helperText}>
+                    Optional: list specific movies, formats, or genres you want in trade (comma-separated).
+                  </Text>
+                )}
+              </View>
             )}
 
             {/* Trusted Marketplace URL */}
@@ -769,7 +1009,7 @@ export function CreateListingModal({
 
             {/* Submit / Cancel */}
             <View style={styles.footerActions}>
-              <Pressable onPress={onClose} disabled={isSaving} style={styles.cancelBtn}>
+              <Pressable onPress={handleModalClose} disabled={isSaving} style={styles.cancelBtn}>
                 <Text style={styles.cancelBtnText}>CANCEL</Text>
               </Pressable>
               <Pressable
@@ -1148,6 +1388,55 @@ const styles = StyleSheet.create({
   },
   lotChipItemText: {
     color: '#e5e5e5',
+    fontFamily: 'SpaceMono',
+    fontSize: 9,
+    flexShrink: 1,
+  },
+  tradeIsoSection: {
+    marginTop: 12,
+    padding: 10,
+    borderRadius: 8,
+    backgroundColor: '#111827',
+    borderWidth: 1,
+    borderColor: 'rgba(59, 130, 246, 0.35)',
+  },
+  tradeIsoTitle: {
+    color: '#60a5fa',
+    fontFamily: 'SpaceMono',
+    fontSize: 9,
+    fontWeight: 'bold',
+    letterSpacing: 1,
+    marginBottom: 8,
+  },
+  tradeIsoAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#2563eb',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 6,
+  },
+  tradeIsoAddBtnText: {
+    color: '#fff',
+    fontFamily: 'SpaceMono',
+    fontSize: 9,
+    fontWeight: 'bold',
+  },
+  tradeIsoChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(37, 99, 235, 0.18)',
+    borderWidth: 1,
+    borderColor: 'rgba(59, 130, 246, 0.45)',
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 6,
+    maxWidth: '100%',
+  },
+  tradeIsoChipText: {
+    color: '#bfdbfe',
     fontFamily: 'SpaceMono',
     fontSize: 9,
     flexShrink: 1,

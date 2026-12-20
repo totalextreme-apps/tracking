@@ -283,6 +283,13 @@ export default function TabLayout() {
           title: 'Database Debug',
         }}
       />
+      <Tabs.Screen
+        name="admin-photos"
+        options={{
+          headerShown: false,
+          href: null,
+        }}
+      />
     </Tabs>
   );
 }

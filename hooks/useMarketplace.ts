@@ -16,7 +16,7 @@ import { Platform } from 'react-native';
 export const MARKETPLACE_QUERY_KEY = ['marketplace-listings'] as const;
 
 const LISTING_SELECT_COLUMNS =
-  'id, user_id, title, media_type, tmdb_id, poster_path, release_year, lot_titles, format, edition, condition, description, image_urls, for_sale, for_trade, price, external_url, platform, status, created_at, updated_at';
+  'id, user_id, title, media_type, tmdb_id, poster_path, release_year, lot_titles, format, edition, condition, description, image_urls, for_sale, for_trade, price, looking_for, external_url, platform, status, created_at, updated_at';
 
 export interface CreateMarketplaceListingInput {
   title: string;
@@ -35,6 +35,7 @@ export interface CreateMarketplaceListingInput {
   for_sale: boolean;
   for_trade: boolean;
   price?: number | null;
+  looking_for?: string[];
   external_url?: string | null;
   platform?: TrustedMarketplacePlatform | null;
 }
@@ -97,18 +98,79 @@ export function useMarketplaceListings(options?: { userId?: string; includeSold?
   });
 }
 
+export function extractSupabaseListingStoragePath(imageUrl: string): string | null {
+  if (!imageUrl) return null;
+  const marker = '/storage/v1/object/public/listings/';
+  const idx = imageUrl.indexOf(marker);
+  if (idx === -1) return null;
+  const rawPath = imageUrl.slice(idx + marker.length).split('?')[0].split('#')[0];
+  return rawPath ? decodeURIComponent(rawPath) : null;
+}
+
+export function getPhotoStorageProvider(imageUrl: string): 'cloudinary' | 'supabase' | 'other' {
+  if (!imageUrl) return 'other';
+  if (imageUrl.includes('cloudinary.com')) return 'cloudinary';
+  if (extractSupabaseListingStoragePath(imageUrl)) return 'supabase';
+  return 'other';
+}
+
+export async function deleteListingPhoto(imageUrl: string): Promise<boolean> {
+  if (!imageUrl) return false;
+
+  if (imageUrl.includes('cloudinary.com')) {
+    return deleteFromCloudinary(imageUrl);
+  }
+
+  const storagePath = extractSupabaseListingStoragePath(imageUrl);
+  if (storagePath) {
+    try {
+      const { error } = await supabase.storage.from('listings').remove([storagePath]);
+      if (error) {
+        console.warn('Supabase listing photo deletion failed:', error);
+        return false;
+      }
+      return true;
+    } catch (e) {
+      console.warn('Supabase listing photo deletion error:', e);
+      return false;
+    }
+  }
+
+  return false;
+}
+
+export async function deleteListingPhotos(imageUrls: string[] | null | undefined): Promise<void> {
+  if (!imageUrls || imageUrls.length === 0) return;
+  const uniqueUrls = Array.from(new Set(imageUrls.filter(Boolean)));
+  await Promise.allSettled(uniqueUrls.map((url) => deleteListingPhoto(url)));
+}
+
 export async function uploadListingPhoto(
   userId: string,
   uri: string,
-  base64?: string | null
+  base64?: string | null,
+  webFile?: File | Blob | null
 ): Promise<string> {
   // Prefer Cloudinary (zero Supabase Storage egress + automatic WebP/AVIF & CDN resizing)
   if (process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME) {
     if (Platform.OS === 'web') {
-      const response = await fetch(uri);
-      const rawBlob = await response.blob();
-      const compressedBlob = await compressImage(rawBlob, 720, 0.78);
-      const uploaded = await uploadToCloudinary(compressedBlob);
+      let rawBlob: Blob;
+      if (webFile) {
+        rawBlob = webFile;
+      } else {
+        const response = await fetch(uri);
+        rawBlob = await response.blob();
+      }
+      let payload: Blob = rawBlob;
+      try {
+        // Compress on-device when possible, but gracefully fall back to the original camera file
+        // (e.g. iOS Safari HEIC or very high-res camera shots where canvas decode may fail).
+        payload = await compressImage(rawBlob, 1080, 0.8);
+      } catch (compressErr) {
+        console.warn('Client image compression failed, uploading original photo:', compressErr);
+        payload = rawBlob;
+      }
+      const uploaded = await uploadToCloudinary(payload);
       return uploaded.url;
     } else {
       const uploaded = await uploadToCloudinary(uri);
@@ -122,9 +184,18 @@ export async function uploadListingPhoto(
 
   let payload: ArrayBuffer | Blob;
   if (Platform.OS === 'web') {
-    const response = await fetch(uri);
-    const rawBlob = await response.blob();
-    payload = await compressImage(rawBlob, 720, 0.78);
+    let rawBlob: Blob;
+    if (webFile) {
+      rawBlob = webFile;
+    } else {
+      const response = await fetch(uri);
+      rawBlob = await response.blob();
+    }
+    try {
+      payload = await compressImage(rawBlob, 1080, 0.8);
+    } catch {
+      payload = rawBlob;
+    }
   } else if (base64) {
     payload = decode(base64);
   } else {
@@ -171,6 +242,7 @@ export function useCreateMarketplaceListing(userId?: string | null) {
           for_sale: input.for_sale,
           for_trade: input.for_trade,
           price: input.for_sale && input.price !== undefined && input.price !== null ? input.price : null,
+          looking_for: input.for_trade ? (input.looking_for ?? []) : [],
           external_url: input.external_url || null,
           platform: input.platform || null,
           status: 'active',
@@ -212,6 +284,7 @@ export function useUpdateMarketplaceListing(userId?: string | null) {
       if (updates.for_sale !== undefined) payload.for_sale = updates.for_sale;
       if (updates.for_trade !== undefined) payload.for_trade = updates.for_trade;
       if (updates.price !== undefined) payload.price = updates.price;
+      if (updates.looking_for !== undefined) payload.looking_for = updates.looking_for;
       if (updates.external_url !== undefined) payload.external_url = updates.external_url;
       if (updates.platform !== undefined) payload.platform = updates.platform;
       if (updates.status !== undefined) payload.status = updates.status;
@@ -240,24 +313,159 @@ export function useDeleteMarketplaceListing(userId?: string | null) {
     mutationFn: async (listing: string | { id: string; image_urls?: string[] | null }) => {
       if (!userId) throw new Error('You must be signed in to delete a listing.');
       const listingId = typeof listing === 'string' ? listing : listing.id;
-      const imageUrls = typeof listing === 'string' ? [] : listing.image_urls || [];
+      const passedUrls = typeof listing === 'string' ? [] : listing.image_urls || [];
 
-      const { error } = await (supabase as any)
+      const { data: deletedRows, error } = await (supabase as any)
         .from('marketplace_listings')
         .delete()
         .eq('id', listingId)
-        .eq('user_id', userId);
+        .eq('user_id', userId)
+        .select('image_urls');
 
       if (error) throw error;
 
-      // Best-effort cleanup of uploaded Cloudinary photos so unused files don't accumulate
-      imageUrls
-        .filter((url) => url.includes('cloudinary.com'))
-        .forEach((url) => {
-          deleteFromCloudinary(url).catch(() => {});
-        });
+      const dbUrls: string[] = Array.isArray(deletedRows)
+        ? deletedRows.flatMap((r: any) => (Array.isArray(r?.image_urls) ? r.image_urls : []))
+        : [];
+      const allUrls = Array.from(new Set([...passedUrls, ...dbUrls].filter(Boolean)));
+
+      // Clean up all attached listing photos from Cloudinary and/or Supabase Storage
+      await deleteListingPhotos(allUrls);
 
       return listingId;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: MARKETPLACE_QUERY_KEY });
+    },
+  });
+}
+
+// ============================================================================
+// Admin Hub — Swap Meet Photo Management Hooks
+// ============================================================================
+
+export function useAdminMarketplaceListings(enabled = true) {
+  return useQuery<MarketplaceListing[]>({
+    queryKey: [...MARKETPLACE_QUERY_KEY, 'admin-all'],
+    staleTime: 30_000,
+    enabled,
+    queryFn: async () => {
+      const { data, error } = await (supabase as any)
+        .from('marketplace_listings')
+        .select(LISTING_SELECT_COLUMNS)
+        .order('created_at', { ascending: false })
+        .limit(500);
+
+      if (error) throw error;
+      return attachProfiles(data || []);
+    },
+  });
+}
+
+export function useAdminDeleteListingPhoto() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async ({
+      listingId,
+      imageUrl,
+      currentImageUrls,
+    }: {
+      listingId: string;
+      imageUrl: string;
+      currentImageUrls: string[];
+    }) => {
+      const nextUrls = currentImageUrls.filter((u) => u !== imageUrl);
+
+      const { error } = await (supabase as any)
+        .from('marketplace_listings')
+        .update({
+          image_urls: nextUrls,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', listingId);
+
+      if (error) throw error;
+
+      await deleteListingPhoto(imageUrl);
+
+      return { listingId, imageUrl, nextUrls };
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: MARKETPLACE_QUERY_KEY });
+    },
+  });
+}
+
+export function useAdminBulkDeleteListingPhotos() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async (
+      targets: Array<{ listingId: string; imageUrl: string; currentImageUrls: string[] }>
+    ) => {
+      if (targets.length === 0) return { deletedCount: 0 };
+
+      // Group removals by listingId so each listing is updated once
+      const byListing = new Map<string, { current: string[]; toRemove: Set<string> }>();
+      for (const t of targets) {
+        const existing = byListing.get(t.listingId);
+        if (existing) {
+          existing.toRemove.add(t.imageUrl);
+        } else {
+          byListing.set(t.listingId, {
+            current: t.currentImageUrls,
+            toRemove: new Set([t.imageUrl]),
+          });
+        }
+      }
+
+      const urlsToDelete: string[] = [];
+      for (const [listingId, info] of byListing.entries()) {
+        const nextUrls = info.current.filter((u) => !info.toRemove.has(u));
+        const { error } = await (supabase as any)
+          .from('marketplace_listings')
+          .update({
+            image_urls: nextUrls,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', listingId);
+
+        if (error) throw error;
+        info.toRemove.forEach((u) => urlsToDelete.push(u));
+      }
+
+      await deleteListingPhotos(urlsToDelete);
+      return { deletedCount: urlsToDelete.length };
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: MARKETPLACE_QUERY_KEY });
+    },
+  });
+}
+
+export function useAdminDeleteMarketplaceListing() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async (listing: { id: string; image_urls?: string[] | null }) => {
+      const passedUrls = listing.image_urls || [];
+
+      const { data: deletedRows, error } = await (supabase as any)
+        .from('marketplace_listings')
+        .delete()
+        .eq('id', listing.id)
+        .select('image_urls');
+
+      if (error) throw error;
+
+      const dbUrls: string[] = Array.isArray(deletedRows)
+        ? deletedRows.flatMap((r: any) => (Array.isArray(r?.image_urls) ? r.image_urls : []))
+        : [];
+      const allUrls = Array.from(new Set([...passedUrls, ...dbUrls].filter(Boolean)));
+
+      await deleteListingPhotos(allUrls);
+      return listing.id;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: MARKETPLACE_QUERY_KEY });

@@ -1,16 +1,31 @@
-import * as FileSystem from 'expo-file-system';
+import Constants from 'expo-constants';
+import * as FileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
 import { supabase } from './supabase';
 
 const CLOUD_NAME = process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME;
 const UPLOAD_PRESET = process.env.EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET || 'ml_default';
 
+function getDeleteImageApiUrl(): string {
+    if (Platform.OS === 'web') {
+        return '/api/delete-image';
+    }
+    const configuredBase = process.env.EXPO_PUBLIC_APP_URL?.replace(/\/$/, '');
+    if (configuredBase) {
+        return `${configuredBase}/api/delete-image`;
+    }
+    if (__DEV__ && Constants.expoConfig?.hostUri) {
+        return `http://${Constants.expoConfig.hostUri}/api/delete-image`;
+    }
+    return 'https://mediatracking.app/api/delete-image';
+}
+
 interface UploadResult {
     url: string;
     publicId: string;
 }
 
-export async function uploadToCloudinary(fileData: Blob | string | any): Promise<UploadResult> {
+export async function uploadToCloudinary(fileData: Blob | File | string | any): Promise<UploadResult> {
     if (!CLOUD_NAME) {
         throw new Error('Cloudinary Cloud Name is not configured');
     }
@@ -66,7 +81,12 @@ export async function uploadToCloudinary(fileData: Blob | string | any): Promise
     }
 
     const formData = new FormData();
-    formData.append('file', uploadPayload);
+    if (typeof Blob !== 'undefined' && uploadPayload instanceof Blob) {
+        const fileName = (uploadPayload as File).name || 'photo.jpg';
+        formData.append('file', uploadPayload, fileName);
+    } else {
+        formData.append('file', uploadPayload);
+    }
     formData.append('upload_preset', UPLOAD_PRESET);
 
     const response = await fetch(uploadUrl, {
@@ -109,14 +129,14 @@ export async function deleteFromCloudinary(imageUrl: string): Promise<boolean> {
             headers['Authorization'] = `Bearer ${token}`;
         }
 
-        const response = await fetch('/api/delete-image', {
+        const response = await fetch(getDeleteImageApiUrl(), {
             method: 'POST',
             headers,
             body: JSON.stringify({ imageUrl }),
         });
 
         if (!response.ok) {
-            const error = await response.json();
+            const error = await response.json().catch(() => ({}));
             console.warn('Image deletion API failed:', error);
             return false;
         }

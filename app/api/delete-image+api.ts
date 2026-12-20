@@ -30,11 +30,37 @@ export async function POST(request: Request) {
             return Response.json({ error: 'Cloudinary server-side configuration missing' }, { status: 500 });
         }
 
-        // 1. Extract Public ID from URL
-        // Example: https://res.cloudinary.com/cloud/image/upload/v123/public_id.jpg
-        const parts = imageUrl.split('/');
-        const lastPart = parts[parts.length - 1];
-        const publicId = lastPart.split('.')[0]; // Remove extension
+        // 1. Extract Public ID from URL (handles folders, version segments, and transformations)
+        // Examples:
+        //   https://res.cloudinary.com/cloud/image/upload/v123/public_id.jpg -> public_id
+        //   https://res.cloudinary.com/cloud/image/upload/v123/folder/sub/public_id.webp -> folder/sub/public_id
+        //   https://res.cloudinary.com/cloud/image/upload/f_auto,q_auto,w_800/v123/folder/public_id.jpg -> folder/public_id
+        const cleanUrl = imageUrl.split('?')[0].split('#')[0];
+        let publicId = '';
+        const uploadMarker = '/upload/';
+        const uploadIdx = cleanUrl.indexOf(uploadMarker);
+        if (uploadIdx !== -1) {
+            const afterUpload = cleanUrl.slice(uploadIdx + uploadMarker.length);
+            const segments = afterUpload.split('/').filter(Boolean);
+            // Strip leading transformation segments (e.g. f_auto,q_auto,w_800) and version segment (v123456)
+            let startIdx = 0;
+            while (
+                startIdx < segments.length - 1 &&
+                (segments[startIdx].includes(',') ||
+                    /^(f|q|w|h|c|g|dpr|e|t|ar|b|bo|co|fl|l|o|r|x|y|z)_/.test(segments[startIdx]))
+            ) {
+                startIdx++;
+            }
+            if (startIdx < segments.length - 1 && /^v\d+$/.test(segments[startIdx])) {
+                startIdx++;
+            }
+            const pathWithExt = segments.slice(startIdx).join('/');
+            publicId = decodeURIComponent(pathWithExt.replace(/\.[^/.]+$/, ''));
+        } else {
+            const parts = cleanUrl.split('/');
+            const lastPart = parts[parts.length - 1] || '';
+            publicId = decodeURIComponent(lastPart.replace(/\.[^/.]+$/, ''));
+        }
 
         if (!publicId) {
             return Response.json({ error: 'Could not parse public ID' }, { status: 400 });
@@ -67,8 +93,8 @@ export async function POST(request: Request) {
 
         const result = await response.json();
 
-        if (result.result === 'ok') {
-            return Response.json({ success: true, publicId });
+        if (result.result === 'ok' || result.result === 'not found') {
+            return Response.json({ success: true, publicId, status: result.result });
         } else {
             console.error('Cloudinary destroy failed:', result);
             return Response.json({ error: 'Cloudinary deletion failed', details: result }, { status: 500 });

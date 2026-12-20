@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS public.marketplace_listings (
   for_sale BOOLEAN NOT NULL DEFAULT true,
   for_trade BOOLEAN NOT NULL DEFAULT false,
   price NUMERIC(10, 2) CHECK (price IS NULL OR price >= 0),
+  looking_for TEXT[] DEFAULT ARRAY[]::TEXT[],
 
   external_url TEXT,
   platform TEXT CHECK (
@@ -64,6 +65,9 @@ CREATE TABLE IF NOT EXISTS public.marketplace_listings (
 
 CREATE INDEX IF NOT EXISTS idx_marketplace_listings_status_created
   ON public.marketplace_listings (status, created_at DESC);
+
+ALTER TABLE public.marketplace_listings
+  ADD COLUMN IF NOT EXISTS looking_for TEXT[] DEFAULT ARRAY[]::TEXT[];
 
 CREATE INDEX IF NOT EXISTS idx_marketplace_listings_user_status
   ON public.marketplace_listings (user_id, status, created_at DESC);

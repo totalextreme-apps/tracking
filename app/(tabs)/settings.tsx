@@ -1289,6 +1289,31 @@ export default function SettingsScreen() {
               </View>
               {!refreshLibrary.isPending && <FontAwesome name="chevron-right" size={10} color="white" />}
             </Pressable>
+
+            {profile?.is_admin && (
+              <Pressable
+                onPress={() => {
+                  playSound('click');
+                  router.push('/admin-photos' as any);
+                }}
+                className="p-4 flex-row items-center justify-between active:bg-[#1a3366]"
+              >
+                <View className="flex-row items-center">
+                  <View className="w-8 items-center">
+                    <Ionicons name="shield-checkmark" size={15} color="#FFE92F" />
+                  </View>
+                  <View>
+                    <Text className="font-mono text-sm font-bold" style={{ color: '#FFE92F' }}>
+                      Admin Hub: Swap Meet Photos
+                    </Text>
+                    <Text className="text-white/60 text-[10px] font-mono">
+                      Manage &amp; delete user listing photos
+                    </Text>
+                  </View>
+                </View>
+                <FontAwesome name="chevron-right" size={10} color="white" />
+              </Pressable>
+            )}
           </View>
         </View>
 

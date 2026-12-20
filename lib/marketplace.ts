@@ -23,6 +23,7 @@ export interface MarketplaceListing {
   for_sale: boolean;
   for_trade: boolean;
   price: number | null;
+  looking_for?: string[] | null;
   external_url: string | null;
   platform: TrustedMarketplacePlatform | null;
   status: ListingStatus;

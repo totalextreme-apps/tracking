@@ -127,6 +127,7 @@ export function SwapMeetView({
           item.platform,
           item.profiles?.username,
           ...(item.lot_titles || []),
+          ...(item.looking_for || []),
         ]
           .filter(Boolean)
           .join(' ')
@@ -246,8 +247,9 @@ export function SwapMeetView({
 
   const handleContactSeller = (item: MarketplaceListing) => {
     playSound('click');
-    const offerText = item.for_sale && item.price !== null ? formatListingPrice(item.price) : 'trade';
-    const prefillMessage = `Hey @${item.profiles?.username || 'member'}, I saw your copy of "${item.title}" (${item.format}) in The Swap Meet for ${offerText}. Is it still available?`;
+    const prefillMessage = item.for_trade
+      ? `Hey @${item.profiles?.username || 'member'}, I saw your "${item.title}" (${item.format}) up for trade in The Swap Meet. Want to set up a trade?`
+      : `Hey @${item.profiles?.username || 'member'}, I saw your "${item.title}" (${item.format}) listed in The Swap Meet for ${formatListingPrice(item.price)}. Is it still available?`;
 
     setSelectedListing(null);
     setSelectedGroup(null);
@@ -394,6 +396,11 @@ export function SwapMeetView({
               <Text style={styles.feedLotPreview} numberOfLines={1}>
                 {item.lot_titles.slice(0, 2).join(', ')}
                 {item.lot_titles.length > 2 ? ` +${item.lot_titles.length - 2} more` : ''}
+              </Text>
+            ) : item.for_trade && item.looking_for && item.looking_for.length > 0 ? (
+              <Text style={styles.feedIsoPreview} numberOfLines={1}>
+                ISO: {item.looking_for.slice(0, 2).join(', ')}
+                {item.looking_for.length > 2 ? ` +${item.looking_for.length - 2}` : ''}
               </Text>
             ) : item.condition ? (
               <Text style={styles.feedConditionText} numberOfLines={1}>
@@ -703,6 +710,24 @@ export function SwapMeetView({
                   </View>
                 )}
 
+              {selectedListing.for_trade &&
+                selectedListing.looking_for &&
+                selectedListing.looking_for.length > 0 && (
+                  <View style={styles.isoBox}>
+                    <Text style={styles.isoBoxLabel}>
+                      LOOKING FOR IN TRADE / ISO ({selectedListing.looking_for.length})
+                    </Text>
+                    <View style={styles.lotTitlesWrap}>
+                      {selectedListing.looking_for.map((wanted, idx) => (
+                        <View key={`${wanted}-${idx}`} style={styles.isoChip}>
+                          <Ionicons name="swap-horizontal" size={10} color="#60a5fa" />
+                          <Text style={styles.isoChipText}>{wanted}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  </View>
+                )}
+
               {selectedListing.description && (
                 <View style={styles.descriptionBox}>
                   <Text style={styles.metaLabel}>SELLER NOTES</Text>
@@ -761,17 +786,27 @@ export function SwapMeetView({
                 </View>
               )}
 
-              {/* Secondary Contact CTA (for non-owners) */}
+              {/* Trade / Contact CTA (for non-owners) */}
               {!isOwner && selectedListing.status === 'active' && (
-                <Pressable
-                  onPress={() => handleContactSeller(selectedListing)}
-                  style={styles.messageSellerBtn}
-                >
-                  <Ionicons name="chatbubble-outline" size={14} color="#f59e0b" />
-                  <Text style={styles.messageSellerBtnText}>
-                    {selectedListing.for_trade ? 'MESSAGE TO TRADE / ASK' : 'MESSAGE SELLER'}
-                  </Text>
-                </Pressable>
+                selectedListing.for_trade ? (
+                  <Pressable
+                    onPress={() => handleContactSeller(selectedListing)}
+                    style={styles.tradeCtaBtn}
+                  >
+                    <Ionicons name="swap-horizontal" size={16} color="#fff" />
+                    <Text style={styles.tradeCtaBtnText}>
+                      MESSAGE USER TO SET UP TRADE
+                    </Text>
+                  </Pressable>
+                ) : (
+                  <Pressable
+                    onPress={() => handleContactSeller(selectedListing)}
+                    style={styles.messageSellerBtn}
+                  >
+                    <Ionicons name="chatbubble-outline" size={14} color="#f59e0b" />
+                    <Text style={styles.messageSellerBtnText}>MESSAGE SELLER</Text>
+                  </Pressable>
+                )
               )}
 
               {/* Owner Controls */}
@@ -1596,6 +1631,12 @@ const styles = StyleSheet.create({
     fontSize: 8,
     opacity: 0.9,
   },
+  feedIsoPreview: {
+    color: '#60a5fa',
+    fontFamily: 'SpaceMono',
+    fontSize: 8,
+    opacity: 0.95,
+  },
   feedCardFooter: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1908,6 +1949,55 @@ const styles = StyleSheet.create({
     color: '#e5e5e5',
     fontFamily: 'SpaceMono',
     fontSize: 10,
+  },
+  isoBox: {
+    marginTop: 12,
+    backgroundColor: '#111827',
+    borderWidth: 1,
+    borderColor: 'rgba(59, 130, 246, 0.35)',
+    borderRadius: 8,
+    padding: 12,
+  },
+  isoBoxLabel: {
+    color: '#60a5fa',
+    fontFamily: 'SpaceMono',
+    fontSize: 8,
+    fontWeight: 'bold',
+    letterSpacing: 1,
+    marginBottom: 4,
+  },
+  isoChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(37, 99, 235, 0.18)',
+    borderWidth: 1,
+    borderColor: 'rgba(59, 130, 246, 0.45)',
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 6,
+  },
+  isoChipText: {
+    color: '#bfdbfe',
+    fontFamily: 'SpaceMono',
+    fontSize: 10,
+  },
+  tradeCtaBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 10,
+    paddingVertical: 13,
+    borderRadius: 10,
+    backgroundColor: '#2563eb',
+  },
+  tradeCtaBtnText: {
+    color: '#fff',
+    fontFamily: 'SpaceMono',
+    fontSize: 11,
+    fontWeight: 'bold',
+    letterSpacing: 0.5,
   },
   descriptionText: {
     color: '#d4d4d4',

@@ -249,6 +249,7 @@ export interface Profile {
   format_preferences?: string[] | null;
   letterboxd_username?: string | null;
   clerk_rank?: string | null;
+  is_admin?: boolean | null;
   updated_at: string | null;
   created_at?: string | null;
 }
